@@ -2,6 +2,15 @@ const std = @import("std");
 const GC = @import("GC.zig");
 const lex = @import("lexer.zig");
 
+const VMError = error {
+   StackOverflow,
+   StackUnderflow,
+};
+
+const ParserError = error {
+   WrongImproperList
+};
+
 pub var _voidNode: Node.Void = .{ .base = .{.id = .void}};
 pub const _void: *Node  = &_voidNode.base;
 pub const Node = struct {
@@ -19,7 +28,10 @@ pub const Node = struct {
         bool,
         primitive,
         procedure,
+        enventry,
         void,
+        pair,
+        empty,
 
         pub fn Type(comptime id: Id) type {
             return switch (id) {
@@ -31,7 +43,10 @@ pub const Node = struct {
                 .bool => Bool,
                 .primitive => Primitive,
                 .procedure => Procedure,
-                .void => Void
+                .enventry => EnvEntry,
+                .void => Void,
+                .pair => Pair,
+                .empty => Empty,
             };
         }
     };
@@ -59,6 +74,11 @@ pub const Node = struct {
         base: Node = .{ .id = .atom },
         name: []const u8
     };
+    pub const Pair = struct {
+        base: Node = .{ .id = .pair },
+        fst: *Node,
+        snd: *Node,
+    };
     pub const List = struct {
         base: Node = .{ .id = .list },
         xs: []*Node,
@@ -85,6 +105,28 @@ pub const Node = struct {
     pub const Void = struct {
         base: Node = .{ .id = .void },
     };
+    pub const Empty = struct {
+        base: Node = .{ .id = .empty },
+    };
+
+pub const EnvEntry = struct {
+    base: Node = .{ .id = .enventry },
+    nextEntry: ?*EnvEntry,
+    names: [][]const u8,
+    data: []*Node,
+
+    pub fn get(self: *EnvEntry, name: []const u8) ?*Node {
+        for (self.names, 0..) |n,i| {
+            if (std.mem.eql(u8, n, name)) {
+                return self.data[i];
+            }
+        }
+        if (self.nextEntry) |nxt| {
+           return nxt.get(name);
+        }
+        return null;
+    }
+};
 
     
     pub fn debugprint(self: *Node) void {
@@ -149,6 +191,7 @@ pub const Node = struct {
                         std.debug.print("#f ", .{});
                     }
                 },
+                .enventry => {},
         }
     }
 
@@ -237,7 +280,7 @@ pub const Parser = struct {
                 last.* = expr;
                 self.token = self.lexer.nextToken();
                 if (self.token.id != .rparen) {
-                    @panic("wrong improper list");
+                    return error.WrongImproperList;
                 }
                 break;
             }
@@ -253,11 +296,7 @@ pub fn _add(interpreter: *VM, args: []*Node) anyerror!*Node {
             for (args) |a| {
                 res += a.cast(.number).value;
             }
-            const number = try interpreter.arena.create(Node.Number);
-            number.* = .{
-                .value = res
-            };
-            return &number.base;
+            return interpreter.newNumber(res);
 }
 
 pub fn _define(interpreter: *VM, args: []*Node) anyerror!*Node {
@@ -268,13 +307,7 @@ pub fn _define(interpreter: *VM, args: []*Node) anyerror!*Node {
         if (args.len != 2) {
             @panic("multiple expressions after identifier");
         }
-        const e = try interpreter.arena.create(EnvEntry);
-        e.* = .{
-            .names = try interpreter.arena.dupe([]const u8, &.{args[0].cast(.atom).name}),
-            .data = try interpreter.arena.dupe(*Node, &.{args[1]}),
-            .next = interpreter.env
-        };
-        interpreter.env = e;
+        _ = try interpreter.newEnv(&.{args[0].cast(.atom).name}, &.{args[1]});
         // try interpreter.defines.put(args[0].cast(.atom).name, args[1]);
         return _void;
     } else if (args[0].id == .list) {
@@ -286,18 +319,13 @@ pub fn _define(interpreter: *VM, args: []*Node) anyerror!*Node {
         if (name.id != .atom) {
             @panic("function name must be identifier");
         }
-        const f = try interpreter.arena.create(Node.Procedure);
-        f.* = .{
-            .args = xs[1..],
-            .body = args[1..]
-        };
-        const e = try interpreter.arena.create(EnvEntry);
-        e.* = .{
-            .names = try interpreter.arena.dupe([]const u8, &.{name.cast(.atom).name}),
-            .data = try interpreter.arena.dupe(*Node, &.{&f.base}),
-            .next = interpreter.env
-        };
-        interpreter.env = e;
+        const f = try interpreter.newProc(xs[1..], args[1..]);
+        // const f = try interpreter.arena.create(Node.Procedure);
+        // f.* = .{
+        //     .args = xs[1..],
+        //     .body = args[1..]
+        // };
+        _ = try interpreter.newEnv(&.{name.cast(.atom).name}, &.{f});
         // try interpreter.defines.put(name.cast(.atom).name, &f.base);
         // return &f.base;
         return _void;
@@ -305,23 +333,6 @@ pub fn _define(interpreter: *VM, args: []*Node) anyerror!*Node {
         @panic("can't define not atom");
     }
 }
-pub const EnvEntry = struct {
-    next: ?*EnvEntry,
-    names: [][]const u8,
-    data: []*Node,
-
-    pub fn get(self: *EnvEntry, name: []const u8) ?*Node {
-        for (self.names, 0..) |n,i| {
-            if (std.mem.eql(u8, n, name)) {
-                return self.data[i];
-            }
-        }
-        if (self.next) |nxt| {
-           return nxt.get(name);
-        }
-        return null;
-    }
-};
 
 pub const MaxStack:usize = 1024;
 pub const InitialGCThreshold:usize = 8;
@@ -329,10 +340,13 @@ pub const InitialGCThreshold:usize = 8;
 pub const VM = struct {
     allocator: std.mem.Allocator,
     arena: std.mem.Allocator,
-    env: ?*EnvEntry = null,
+    env: ?*Node.EnvEntry = null,
     lastNode: ?*Node = null,
     numObjects: usize = 0,
     maxObjects: usize = InitialGCThreshold,
+    stack: [MaxStack]*Node = undefined,
+    stackSize: usize = 0,
+    parsing: bool = false,
 
     pub fn init(arena: std.mem.Allocator) !VM {
         var vm: VM = .{
@@ -342,9 +356,23 @@ pub const VM = struct {
         vm.env = try vm.createInitialEnv();
         return vm;
     }
+    pub fn push(self: *VM, value: *Node) !void {
+        if (self.stackSize >= MaxStack) {
+            return error.StackOverflow;
+        }
+        self.stack[self.stackSize] = value;
+        self.stackSize += 1;
+    }
+    pub fn pop(self: *VM) !*Node {
+       if (self.stackSize == 0) {
+            return error.StackUnderflow;
+       }
+       self.stackSize -=1;
+       return self.stack[self.stackSize];
+    }
 
     pub fn newList(self: *VM, xs: []*Node) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.List);
@@ -357,7 +385,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newProc(self: *VM, args: []*Node, body: []*Node) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.Procedure);
@@ -372,7 +400,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newString(self: *VM, xs: []const u8) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.String);
@@ -385,7 +413,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newAtom(self: *VM, xs: []const u8) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.Atom);
@@ -398,7 +426,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newDottedList(self: *VM, xs: []*Node, last: *Node) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.DottedList);
@@ -412,7 +440,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newNumber(self: *VM, n: i32) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.Number);
@@ -425,7 +453,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newBool(self: *VM, b: bool) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const l = try self.allocator.create(Node.Bool);
@@ -438,7 +466,7 @@ pub const VM = struct {
         return &l.base;
     }
     pub fn newBuiltin(self: *VM,  f: *const fn (*VM, []*Node) anyerror!*Node) !*Node {
-        if (self.numObjects == self.maxObjects) {
+        if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
         const func = try self.allocator.create(Node.Primitive);
@@ -450,22 +478,41 @@ pub const VM = struct {
         self.numObjects += 1;
         return &func.base;
     }
-    pub fn createInitialEnv(self: *VM) !*EnvEntry {
-        const e = try self.arena.create(EnvEntry);
+    pub fn newEnv(self: *VM, names: []const []const u8, data: []const *Node) !*Node.EnvEntry {
+        if (self.numObjects >= self.maxObjects) {
+            self.gc();
+        }
+        const e = try self.arena.create(Node.EnvEntry);
+        const names_ = try self.arena.dupe([]const u8, names);
+        for (0..names_.len) |i| {
+            names_[i] = try self.arena.dupe(u8, names_[i]);
+        }
         e.* = .{
-            .names = try self.arena.dupe([]const u8, &.{"+", "define"}),
-            .data = try self.arena.dupe(*Node, &.{try self.newBuiltin(_add), try self.newBuiltin(_define)}),
-            .next = self.env
+            .names = names_,
+            .data = try self.arena.dupe(*Node, data),
+            .nextEntry = self.env
         };
+        e.base.next = self.lastNode;
+        self.lastNode = &e.base;
+        self.numObjects += 1;
+        self.env = e;
         return e;
+    }
+
+    pub fn createInitialEnv(self: *VM) !*Node.EnvEntry {
+        return self.newEnv(&.{"+", "define"}, &.{try self.newBuiltin(_add), try self.newBuiltin(_define)});
     }
 
     pub fn markAll(self: *VM) void {
         var entry = self.env;
-        while (entry) |e| : (entry = entry.?.next) {
-            for (e.data) |n| {
+        while (entry) |e| : (entry = e.nextEntry) {
+            e.base.marked = true;
+            for (e.*.data) |n| {
                 mark(n);
             }
+        }
+        for(0..self.stackSize) |i| {
+            mark(self.stack[i]);
         }
     }
     pub fn mark(node: *Node) void {
@@ -489,6 +536,8 @@ pub const VM = struct {
                 for (l.xs) |x| { mark(x); }
                 mark(l.last);
             },
+            .enventry => {
+            }
         }
     }
     pub fn sweep(self: *VM) void {
@@ -496,8 +545,52 @@ pub const VM = struct {
         while (object.* != null) {
             if (!object.*.?.marked) {
                 const unreached = object.*.?;
+                // std.debug.print("collected: {any} \n", .{unreached});
                 object.* = unreached.next;
-                self.allocator.destroy(unreached);
+                switch (unreached.id) {
+                    .bool => {
+                        self.allocator.destroy(unreached.cast(.bool));
+                    },
+                    .number => {
+                        self.allocator.destroy(unreached.cast(.number));
+                    },
+                    .primitive => {
+                        self.allocator.destroy(unreached.cast(.primitive));
+                    },
+                    .string => {self.allocator.free(unreached.cast(.string).s);},
+                    .atom => {
+                        const a = unreached.cast(.atom);
+                        self.allocator.free(a.name);
+                        self.allocator.destroy(a);
+
+                    },
+                    .list => {
+                        const l = unreached.cast(.list);
+                        self.allocator.free(l.xs);
+                        self.allocator.destroy(l);
+                    },
+                    .dottedList => { 
+                        const l = unreached.cast(.dottedList);
+                        self.allocator.free(l.xs);
+                        self.allocator.destroy(l);
+                    },
+                    .procedure => {
+                        const p = unreached.cast(.procedure);
+                        self.allocator.free(p.args);
+                        self.allocator.free(p.body);
+                        self.allocator.destroy(p);
+                    },
+                    .enventry => {
+                        const e = unreached.cast(.enventry);
+                        for (e.names) |n| {
+                          self.allocator.free(n);
+                        }
+                        self.allocator.free(e.names);
+                        self.allocator.free(e.data);
+                        self.allocator.destroy(e);
+                    },
+                    .void => {}
+                }
                 self.numObjects -=1;
             } else {
                 object.*.?.marked = false;
@@ -506,6 +599,9 @@ pub const VM = struct {
         }
     }
     pub fn gc(self: *VM) void {
+        if (self.parsing) {
+            return;
+        }
         const numObjects = self.numObjects;
         self.markAll();
         self.sweep();
@@ -569,21 +665,15 @@ pub const VM = struct {
                         const a = arg.cast(.atom);
                         names[i] = a.name;
                     }
-                    const e = try self.arena.create(EnvEntry);
-                    e.* = .{
-                        .names = try self.arena.dupe([]const u8, names[0..p.args.len]),
-                        .data = try self.arena.dupe(*Node, args),
-                        .next = self.env
-                    };
-                    self.env = e;
+                    _ = try self.newEnv(names[0..p.args.len], args);
                     const res = try self.eval(p.body[0]);
-                    self.env = self.env.?.next;
+                    self.env = self.env.?.nextEntry;
                     return res;
                 } else {
                     @panic("not callable expected procedure");
                 }
             } else {
-              @panic("not found");
+              std.debug.panic("not found {s}", .{f.cast(.atom).name});
             }
         } else {
             @panic("not callable. expected procedure");
@@ -603,12 +693,15 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}).init;
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
+    // var arena = std.heap.ArenaAllocator.init(allocator);
+    // defer arena.deinit();
     var lexer = lex.Lexer.init(buffer);
-    var vm = try VM.init(arena.allocator());
+    var vm = try VM.init(allocator);
+    vm.parsing = true;
     var parser = Parser.init(&lexer, allocator, &vm);
     const node  = try parser.parse();
+    vm.parsing = false;
+    try vm.push(node);
     node.debugprint();
 
     const xs = node.cast(.list).xs;
@@ -617,6 +710,9 @@ pub fn main() !void {
        res.debugprint();
     }
    std.debug.print("\n", .{});
+    _ = try vm.pop();
+    vm.env = null;
+    vm.gc();
     // try GC.run(allocator);
     // ast.deinit();
     // const buffer = 

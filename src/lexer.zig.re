@@ -19,7 +19,15 @@ pub const Token = struct {
         string,
         character,
         vector,
-        eof
+        eof,
+        quote,
+        quasiquote,
+        unquote,
+        unquote_splicing,
+        syntax,
+        quasisyntax,
+        unsyntax,
+        unsyntax_splicing,
     };
 
     pub fn slice(self: Token, buff: [] const u8) []const u8 {
@@ -65,14 +73,24 @@ pub fn _nextToken(yyrecord: *Lexer) Token {
             exp   = 'e' [+-]? [0-9]+;
             float = frac exp? | [0-9]+ exp;
 
-            token = "." | "'" | "`" | ",@" | ","; 
+            token = "." ; 
 
             [0-9]+       { return .{ .id = .number, .start = start, .end = yyrecord.yycursor}; }
             float        { return .{ .id = .number, .start = start, .end = yyrecord.yycursor}; }
             "("          { return .{ .id = .lparen, .start = start, .end = yyrecord.yycursor}; }
             ")"          { return .{ .id = .rparen, .start = start, .end = yyrecord.yycursor}; }
+            "["          { return .{ .id = .lparen, .start = start, .end = yyrecord.yycursor}; }
+            "]"          { return .{ .id = .rparen, .start = start, .end = yyrecord.yycursor}; }
             "#t"         { return .{ .id = .boolean,  .start = start, .end = yyrecord.yycursor}; }
             "#f"         { return .{ .id = .boolean, .start = start, .end = yyrecord.yycursor}; }
+            "'"          { return .{ .id = .quote,   .start = start, .end = yyrecord.yycursor}; }
+            "`"          { return .{ .id = .quasiquote, .start = start, .end = yyrecord.yycursor}; }
+            ","          { return .{ .id = .unquote,   .start = start, .end = yyrecord.yycursor}; }
+            ",@"         { return .{ .id = .unquote_splicing,   .start = start, .end = yyrecord.yycursor}; }
+            "#'"         { return .{ .id = .syntax,   .start = start, .end = yyrecord.yycursor}; }
+            "#`"         { return .{ .id = .quasisyntax,   .start = start, .end = yyrecord.yycursor}; }
+            "#,"         { return .{ .id = .unsyntax,   .start = start, .end = yyrecord.yycursor}; }
+            "#,@"        { return .{ .id = .unsyntax_splicing,   .start = start, .end = yyrecord.yycursor}; }
             "#"/"("      { return .{ .id = .vector, .start = start, .end = yyrecord.yycursor}; }
             identifier   { return .{ .id = .identifier, .start = start, .end = yyrecord.yycursor}; }
             token        { return .{ .id = .identifier, .start = start, .end = yyrecord.yycursor}; }

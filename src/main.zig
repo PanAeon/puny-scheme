@@ -826,30 +826,90 @@ pub const VM = struct {
         std.debug.print("Collected {d} objects, {d} remaining.\n", .{numObjects - self.numObjects,
          self.numObjects});
     }
+    pub fn _eval(self: *VM) anyerror!void {
+        while (true) {
+            var node = try self.pop();
+            switch (node.id) {
+               .bool, .number, .string => { return;},
+               .atom => {
+                    if (getEnv(self.env, node.cast(.atom).name)) |y| {
+                        _ = try self.pop();
+                        try self.push(y);
+                        return;
+                    } else {
+                        return error.UnknownName;
+                    }
+                },
+               .pair => {
+                    const pair = (try self.head()).cast(.pair);
+                    if (pair.fst.id == .atom) {
+                       if (std.mem.eql(u8, "begin", pair.fst.cast(.atom).name)) {
+                            var x = pair;
+                            // interpret all but last
+                            while (x.snd.id != .nil) {
+                                try self.push(x.fst);
+                                try self._eval();
+                                _ = try self.pop();
+                                x = x.snd.cast(.pair);
+                            }
+                            _ = try.self.pop(); // drop pair
+                            try self.push(x.fst);
+                            // jump to start
+                            continue;
+                       }
+                    }
+                    try self.push(pair.snd); //args
+                    try self.push(pair.fst); // f
+                    try self.eval();
+                    // apply:
+                    const f = try self.pop();
+                    if (f.id == .primitive) {
+                        const g = f.cast(.primitive);
+                        // const args = try self.pop();
+                        try g.body(self);
+                        return;
+                    } else if (f.id == .procedure) {
+                        // Node.debugprint(f);
+                        const p = f.cast(.procedure);
+                        try self.evalList(); // eval args first
+                        const args = try self.pop();
+                        try self.push(self.env);
+                        self.env = p.env;
+                        try self.push(p.args); // first names;
+                        try self.push(args); // then data?
+                        try self.newEnv();
+                        try self.push(p.body);
+                        try self.evalSeq(); // we need a loop here to support tailrec? now we need an IP?
+                        const res = try self.pop();
+                        self.env = try self.pop();
+                        try self.push(res);
+                        // self.env = self.env.cast(.pair).snd;
+                        //p.args
+                        return;
+                    } else {
+                        return error.NotCallable;
+                    }
+                    // try self.apply();
+                },
+               else => { std.debug.panic("eval not implemented: {any}", .{node.id});}
+            }
+        }
+    }
     pub fn eval(self: *VM) anyerror!void {
-        const node = self.stack[self.stackSize - 1]; // FIXME: underflow!
-        // std.debug.print("in eval: {}\n", .{node.id});
+        const node = try self.head();
         switch (node.id) {
            .bool, .number, .string => {},
            .atom => {
                 const a = node.cast(.atom);
                 if (getEnv(self.env, a.name)) |x| {
                     _ = try self.pop();
-                    // std.debug.print("getenv push: x:\n", .{});
-                    // Node.print(x);
                     try self.push(x);
                 } else {
                     return error.UnknownName;
-                    // std.debug.panic("unknown id: {s}", .{a.name});
                 }
             },
-           // .atom => return node,
-           // .vector => {
-           //      return self.evalList(node.cast(.vector));
-           // },
            .pair => try self.evalPair(),
            else => { std.debug.panic("eval not implemented: {any}", .{node.id});}
-           
         }
     }
     pub fn evalSeq(self: *VM) anyerror!void {
@@ -932,23 +992,7 @@ pub const VM = struct {
         // eval args, but not for define?...
         try self.apply();
     }
-    // pub fn evalList(self: *VM, xs: *Node.Vector) !*Node {
-    //     if (xs.xs.len == 0) {
-    //         return &xs.base;
-    //     }
-    //     if (xs.xs.len == 2 and xs.xs[0].id == .atom and std.mem.eql(u8, "quote", xs.xs[0].cast(.atom).name)) {
-    //         return xs.xs[1];
-    //     }
-    //     const f = xs.xs[0];
-    //     var args = xs.xs[1..];
-    //     if (f.id == .atom and std.mem.eql(u8, "define", f.cast(.atom).name)) {
-    //     } else {
-    //         for (0..args.len) |i| {
-    //             args[i] = try self.eval(args[i]); // ok for define we don't evaluate args?
-    //         }
-    //     }
-    //     return self.apply(f, args);
-    // }
+
     pub fn apply(self: *VM) !void {
         const f = try self.pop();
         if (f.id == .primitive) {
@@ -967,7 +1011,7 @@ pub const VM = struct {
             try self.push(args); // then data?
             try self.newEnv();
             try self.push(p.body);
-            try self.evalSeq();
+            try self.evalSeq(); // we need a loop here to support tailrec? now we need an IP?
             const res = try self.pop();
             self.env = try self.pop();
             try self.push(res);

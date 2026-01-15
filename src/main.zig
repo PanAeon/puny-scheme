@@ -925,64 +925,85 @@ pub const VM = struct {
         top.debugprint("lastenv:>");
     }
     pub fn _eval(self: *VM) anyerror!void {
-        // const stackBefore = self.stackSize;
-        var node = try self.head();
-        while (true) {
+        // self.env.debugprint("in eval:");
+        // try self.printLastEnv();
+        var prevEnv = self.env;
+        try self.protect(prevEnv);
+        defer {
+             // self.env = self.unprotect() catch { @panic("missing protected environment");};
+            _ = self.unprotect() catch { @panic("missing protected environment");};
+            self.env = prevEnv;
+        }
+        var node = try self.pop();
+        interp: while (true) {
             // try self.printLastEnv();
             switch (node.id) {
-               .bool, .number, .string, .void, => { return;},
+               .bool, .number, .string, .void, => { 
+                    try self.push(node);
+                    return;
+                },
                .atom => {
                     if (getEnv(self.env, node.getName())) |y| {
-                        _ = try self.pop();
                         try self.push(y);
-                        return; //todo: or continue?
+                        return;
                     } else {
                         std.debug.print("name: {s}\n", .{node.cast(.atom).name});
                         return error.UnknownName;
                     }
                 },
                .pair => {
-                    const pair = (try self.pop()).cast(.pair);
-                    // if (pair.fst.id == .atom) {
-                    //    if (std.mem.eql(u8, "begin", pair.fst.cast(.atom).name)) {
-                    //         const _pair = try self.pop();
-                    //         // _ = try self.pop(); // args?
-                    //         try self.protect(_pair);
-                    //         var x = pair.snd.cast(.pair);
-                    //         // interpret all but last
-                    //         while (x.snd.id != .nil) {
-                    //             try self.push(x.fst);
-                    //             try self._eval();
-                    //             _ = try self.pop();
-                    //             // _ = try self.pop(); // what are we popping?
-                    //             x = x.snd.cast(.pair);
-                    //         }
-                    //         // _ = try self.pop(); // drop pair
-                    //         try self.push(x.fst);
-                    //         _ = try self.unprotect();
-                    //         // jump to start
-                    //         continue;
-                    //    } else if (std.mem.eql(u8, "quote", pair.fst.cast(.atom).name)) {
-                    //         _ = try self.pop();
-                    //         try self.push(pair.snd.cast(.pair).fst);
-                    //         return;
-                    //    } else if (std.mem.eql(u8, "lambda", pair.fst.cast(.atom).name)) {
-                    //         // Node.debugprint(pair.snd);
-                    //         const args = pair.snd.cast(.pair).fst;
-                    //         const body = pair.snd.cast(.pair).snd;
-                    //         try self.push(self.env);
-                    //         try self.push(body);
-                    //         try self.newAtom("begin");
-                    //         try self.appendToList();
-                    //         try self.push(args);
-                    //         try self.newProc();
-                    //         // (try self.head()).debugprint("lambda:>");
-                    //         const p = try self.pop();
-                    //         _ = try self.pop();
-                    //         try self.push(p);
-                    //         return;
-                    //     }
-                    // }
+                    const pair = (node).cast(.pair);
+                    if (pair.fst.id == .atom) {
+                       if (std.mem.eql(u8, "begin", pair.fst.cast(.atom).name)) {
+                            try self.protect(node);
+                            var x = pair.snd.cast(.pair);
+                            // interpret all but last
+                            while (x.snd.id != .nil) {
+                                try self.push(x.fst);
+                                try self._eval();
+                                _ = try self.pop();
+                                x = x.snd.cast(.pair);
+                            }
+                            // _ = try self.pop(); // drop pair
+                            node = x.fst;
+                            _ = try self.unprotect();
+                            // jump to start
+                            continue;
+                       } else if (std.mem.eql(u8, "cond", pair.fst.cast(.atom).name)) {
+                            const args = pair.snd;
+                            try self.protect(args);
+                            var nxt = args; // FIXME: protect args!
+                            while (nxt.id != .nil) {
+                               const a = nxt.cast(.pair).fst; //  [(zero? n) 1]
+                               try self.push(a.cast(.pair).fst);
+                               try self._eval();
+                                const res = try self.pop();
+                                if (res.cast(.bool).value) {
+                                    // node =  a.cast(.pair).snd.cast(.pair).fst;
+                                    // node.debugprint("in cond");
+                                    // self.printStack();
+                                    // try vm.push(a.cast(.pair).snd.cast(.pair).fst);
+                                    try self.push(a.cast(.pair).snd);
+                                    try self.newAtom("begin");
+                                    try self.appendToList();
+                                    node = try self.pop();
+                                    self.unprotectOrDie();
+                                    continue :interp;
+                                }
+                               nxt = nxt.cast(.pair).snd;
+                            }
+                            self.unprotectOrDie();
+                            return error.NotExhastiveMatch;
+                       } else if (std.mem.eql(u8, "if", pair.fst.cast(.atom).name)) {
+                            // Node.debugprint(pair.snd);
+                            continue;
+                        } else if (std.mem.eql(u8, "define", pair.fst.cast(.atom).name)) {
+                            try self.push(pair.snd);
+                            try _define(self);
+                            prevEnv = self.env;
+                            return;
+                        }
+                    }
                     try self.push(pair.snd); //args
                     try self.push(pair.fst); // f
                     // self.printStack();
@@ -1024,24 +1045,21 @@ pub const VM = struct {
                         // Node.debugprint(p.env, "fact env:");
 
                         const args = try self.pop();
-                        try self.protect(self.env);
+                        // try self.protect(self.env);
                         // try self.push(self.env);
                         self.env = p.env;
+                        // p.args.debugprint("names, we pushing to env"); !!
                         try self.push(p.args); // first names;
-                        p.args.debugprint("names, we pushing to env");
-                        args.debugprint("args, we pushing to env");
+                        // args.debugprint("args, we pushing to env"); !!
                         try self.push(args); // then data?
                         try self.newEnv();
-                        try self.push(p.body);
-                        try self._eval();
-                        // try self._eval();
-                        // (try self.head()).debugprint("res: ");
-                        // const res = try self.pop();
-                        // (try self.head()).debugprint("env: ");
-                        self.env = try self.unprotect();
-                        // try self.push(res);
+                        // try self.push(p.body);
                         _ = try self.unprotect();
-                        return;
+
+                        node = p.body;
+                        // try self._eval();
+                        // self.env = try self.unprotect();
+                        continue;
                     } else {
                         return error.NotCallable;
                     }
@@ -1143,7 +1161,7 @@ pub fn main() !void {
     // \\        [else (* 1 (add1 (- n 1)))] ; Recursive step: n * factorial of (n-1)
     // \\      )
     // \\    )
-    // \\  (mysumm 1)
+    // \\  (mysumm 0)
     
     // \\ (define (fact n r)
     // \\   (cond
@@ -1156,10 +1174,19 @@ pub fn main() !void {
     \\ (define (fact n r)
     \\   (cond
     \\     [(zero? n) r]
-    \\     [else (fact (- n 1) (* r n))]
+    \\     [else (fact (- n 1) (+ r 1))]
     \\   )
     \\ )
-    \\ (fact 5 1)
+    \\ (fact 0 1)
+    \\ (fact 5000 1)
+
+    // \\ (define (fact n r)
+    // \\   (cond
+    // \\     [(zero? n) r]
+    // \\     [else (fact (- n 1) (* r n))]
+    // \\   )
+    // \\ )
+    // \\ (fact 5 1)
 
     //
         // \\ '(+ 2 3) '(quote (1 2 . (3))) '(you can 'me) '(+ 2 3)
@@ -1197,6 +1224,7 @@ pub fn main() !void {
     const res = try vm.pop();
     vm.printStack();
     vm.printProtected();
+    // try vm.printLastEnv();
     res.debugprint("res:");
     // var xs = node; // or nil
     // while (xs.id != .nil) {

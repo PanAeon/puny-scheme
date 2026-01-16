@@ -29,6 +29,7 @@ pub const @"#t": *Node  = &_trueNode.base;
 pub var _falseNode: Node.Bool = .{ .base = .{ .id = .bool}, .value = false};
 pub const @"#f": *Node  = &_falseNode.base;
 
+const Cont =  *const fn(*VM) anyerror!void;
 pub const Node = struct {
     id: Id,
     marked: bool = false,
@@ -46,6 +47,7 @@ pub const Node = struct {
         nil,
         vector,
         void,
+        currentCont,
 
         pub fn Type(comptime id: Id) type {
             return switch (id) {
@@ -59,6 +61,7 @@ pub const Node = struct {
                 .pair => Pair,
                 .nil => Nil,
                 .void => Node,
+                .currentCont => CurrentCont,
             };
         }
     };
@@ -76,7 +79,7 @@ pub const Node = struct {
 
     pub const Primitive = struct {
         base: Node = .{ .id = .primitive },
-        body: *const fn (*VM) anyerror!void
+        body: *const fn (*VM, Cont) anyerror!void
     };
 
     pub const Procedure = struct {
@@ -115,6 +118,14 @@ pub const Node = struct {
     
     pub const Nil = struct {
         base: Node = .{ .id = .nil },
+    };
+
+    pub const CurrentCont = struct {
+        base: Node = .{ .id = .currentCont },
+        stack: []*Node,
+        protected: []*Node,
+        cc: Cont
+        // node: *Node
     };
 
 // pub const EnvEntry = struct {
@@ -175,6 +186,9 @@ pub const Node = struct {
                    std.debug.print("() ", .{});
                 },
                 .void => {
+                },
+                .currentCont => {
+                    std.debug.print("<continuation>", .{});
                 },
                 .number => {
                     const b = n.cast(.number);
@@ -406,35 +420,37 @@ pub fn __fold(node:*Node, z:i32, f: *const fn (i32, i32) i32) i32 {
 }
 pub fn __add(a:i32, b:i32) i32 { return a + b;}
 pub fn __mul(a:i32, b:i32) i32 { return a * b;}
-pub fn _add(vm: *VM) anyerror!void {
+pub fn _add(vm: *VM, cc: Cont) anyerror!void {
             const args = try vm.head();
             // Node.debugprint(try vm.head());
             if (!(args.id == .nil or args.id == .pair)) {
                  @panic("args must be a list");
             }
-            try vm._evalList();
+            try vm._evalList(VM._keepOnStack);
             // Node.debugprint(try vm.head());
             // must eval args first!
             const res = __fold(try vm.pop(), 0, __add); 
             try vm.newNumber(res);
+            return cc(vm);
      // std.debug.print("return from add:\n", .{});
 }
-pub fn _mul(vm: *VM) anyerror!void {
+pub fn _mul(vm: *VM, cc: Cont) anyerror!void {
             // const args = try vm.head();
             // std.debug.print("before>\n", .{});
             // if (!(args.id == .nil or args.id == .pair)) {
             //      @panic("args must be a list");
             // }
-            try vm._evalList();
+            try vm._evalList(VM._keepOnStack);
             // std.debug.print("after>\n", .{});
             // vm.printStack();
             // must eval args first!
             const res = __fold(try vm.pop(), 1, __mul); 
             try vm.newNumber(res);
+            return cc(vm);
      // std.debug.print("return from add:\n", .{});
 }
-pub fn _sub(vm: *VM) anyerror!void {
-            try vm._evalList();
+pub fn _sub(vm: *VM, cc:Cont) anyerror!void {
+            try vm._evalList(VM._keepOnStack);
             const args = try vm.pop();
             var first = (try _head(args)).?.cast(.number).value;
             var nxt = (try _tail(args)).?;
@@ -446,20 +462,20 @@ pub fn _sub(vm: *VM) anyerror!void {
                nxt = nxt.cast(.pair).snd;
             }
             try vm.newNumber(first);
+            return cc(vm);
 }
 
-pub fn @"zero?"(vm: *VM) anyerror!void {
+pub fn @"zero?"(vm: *VM, cc:Cont) anyerror!void {
     const args = try vm.pop();
     try vm.push(args.cast(.pair).fst);
-    try vm._eval();
+    try vm._eval(VM._keepOnStack);
     const n = try vm.pop();
     // Node.debugprint(n);
     const isZero = (n.cast(.number).value == 0);
     try vm.newBool(isZero);
+    return cc(vm);
 }
 
-pub fn _recur(_: *VM) anyerror!void {
-}
 
 pub fn _cond(vm: *VM) anyerror!void {
     const args = try vm.pop();
@@ -537,17 +553,18 @@ pub fn _define(vm: *VM) anyerror!void {
     }
     try vm.push(_void);
 }
-pub fn _lambda(vm: *VM) anyerror!void {
+pub fn _lambda(vm: *VM, cont:Cont) anyerror!void {
     const params = try vm.pop();
     const args = (try _head(params)).?;
     const body = (try _tail(params)).?;
     try vm.push(vm.env);
     try vm.push(body);
-        try vm.newAtom("begin");
+        try vm.newAtom("begin"); // TODO: insert begin only if not already there
         try vm.appendToList();
     // Node.debugprint(try vm.head());
     try vm.push(args);
     try vm.newProc();
+    return cont(vm);
     // Node.debugprint(try vm.head());
 }
 
@@ -605,6 +622,7 @@ pub const VM = struct {
     parsing: bool = false,
     protected: [MaxProtectedStack]*Node = undefined,
     protectedSize: usize = 0,
+
 
     pub fn init(allocator: std.mem.Allocator) !*VM {
         const vm = try allocator.create(VM);
@@ -778,7 +796,7 @@ pub const VM = struct {
           try self.push(@"#f");
         }
     }
-    pub fn newBuiltin(self: *VM,  f: *const fn (*VM) anyerror!void) !void {
+    pub fn newBuiltin(self: *VM,  f: *const fn (*VM, Cont) anyerror!void) !void {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
@@ -801,14 +819,34 @@ pub const VM = struct {
         self.env = try self.pop();
     }
 
+    pub fn newCurrentCont(self: *VM, nextCC:Cont) anyerror!void {
+        if (self.numObjects >= self.maxObjects) {
+            self.gc();
+        }
+        const cc = try self.allocator.create(Node.CurrentCont);
+        const st = try self.allocator.alloc(*Node, self.stackSize);
+        for (0..self.stackSize) |i| st[i] = self.stack[i];
+        const pr = try self.allocator.alloc(*Node, self.protectedSize);
+        for (0..self.protectedSize) |i| pr[i] = self.protected[i];
+        cc.* = .{
+            .stack = st,
+            .protected = pr,
+            .cc = nextCC
+        };
+        cc.base.next = self.lastNode;
+        self.lastNode = &cc.base;
+        self.numObjects += 1;
+        try self.push(&cc.base);
+    }
+
     pub fn createInitialEnv(self: *VM) !void{
         const names: []const []const u8 = &.{
-            "+", "-", "define", "lambda", "quote", "zero?",
-            "*", "cond", "recur", "begin"
+            "+", "-", "*", "zero?", "lambda"
+            // "+", "-",  "lambda", "quote", "zero?",
         };
-        const procs: []const *const fn (*VM) anyerror!void = &.{
-            _add, _sub, _define, _lambda, _quote, @"zero?",
-            _mul, _cond, _recur, _begin
+        const procs: []const *const fn (*VM, Cont) anyerror!void = &.{
+            _add, _sub, _mul, @"zero?", _lambda
+            // _add, _sub,  _lambda, _quote, @"zero?",
         };
         try self.newList();
         try self.newAtom("else");
@@ -859,6 +897,12 @@ pub const VM = struct {
                 mark(p.fst);
                 mark(p.snd);
             },
+            .currentCont => {
+                const c = node.cast(.currentCont);
+                for (c.stack) |x| { mark(x); }
+                for (c.protected) |x| { mark(x); }
+                // mark(c.node);
+            }
         }
     }
     pub fn sweep(self: *VM) void {
@@ -894,6 +938,12 @@ pub const VM = struct {
                         self.allocator.free(l.xs);
                         self.allocator.destroy(l);
                     },
+                    .currentCont => {
+                        const c = unreached.cast(.currentCont);
+                        self.allocator.free(c.stack);
+                        self.allocator.free(c.protected);
+                        self.allocator.destroy(c);
+                    },
                     .procedure => {
                         const p = unreached.cast(.procedure);
                         // self.allocator.free(p.args);
@@ -924,7 +974,8 @@ pub const VM = struct {
         const top = self.env.cast(.pair).fst;
         top.debugprint("lastenv:>");
     }
-    pub fn _eval(self: *VM) anyerror!void {
+    // yeah, fantastic, now I need to keep functions on the stack too..
+    pub fn _eval(self: *VM, cc: Cont) anyerror!void {
         // self.env.debugprint("in eval:");
         // try self.printLastEnv();
         var prevEnv = self.env;
@@ -938,14 +989,14 @@ pub const VM = struct {
         interp: while (true) {
             // try self.printLastEnv();
             switch (node.id) {
-               .bool, .number, .string, .void, => { 
+               .bool, .number, .string, .void, .procedure, .currentCont => { 
                     try self.push(node);
-                    return;
+                    return cc(self);
                 },
                .atom => {
                     if (getEnv(self.env, node.getName())) |y| {
                         try self.push(y);
-                        return;
+                        return cc(self);
                     } else {
                         std.debug.print("name: {s}\n", .{node.cast(.atom).name});
                         return error.UnknownName;
@@ -960,7 +1011,7 @@ pub const VM = struct {
                             // interpret all but last
                             while (x.snd.id != .nil) {
                                 try self.push(x.fst);
-                                try self._eval();
+                                try self._eval(VM._keepOnStack);
                                 _ = try self.pop();
                                 x = x.snd.cast(.pair);
                             }
@@ -976,7 +1027,7 @@ pub const VM = struct {
                             while (nxt.id != .nil) {
                                const a = nxt.cast(.pair).fst; //  [(zero? n) 1]
                                try self.push(a.cast(.pair).fst);
-                               try self._eval();
+                               try self._eval(_keepOnStack);
                                 const res = try self.pop();
                                 if (res.cast(.bool).value) {
                                     // node =  a.cast(.pair).snd.cast(.pair).fst;
@@ -1001,47 +1052,53 @@ pub const VM = struct {
                             try self.push(pair.snd);
                             try _define(self);
                             prevEnv = self.env;
-                            return;
+                            return cc(self);
+                        } else if (std.mem.eql(u8, "call/cc", pair.fst.cast(.atom).name)) {
+                            try self.push(pair.snd);
+                            try self._evalList(_keepOnStack); // eval args first
+                            const lambda = try self.pop();
+                            try self.protect(lambda);
+                            try self.newCurrentCont(cc);
+                            std.debug.print("cc?{any}\n", .{cc});
+                            const cont = try self.pop();
+                            try self.protect(cont);
+                            try self.newList();
+                            try self.push(cont);
+                            try self.appendToList();
+                            try self.push(lambda.head());
+                            try self.appendToList();
+                            // Node.debugprint(try self.head(), "cont?");
+                            self.unprotectOrDie(); // push lambda on the stack;
+                            self.unprotectOrDie(); // push lambda on the stack;
+                            // try self.push(lambda.head());
+                            // try self.appendToListRev();
+                            // try self.newPair();
+                            // Node.debugprint(try self.head(), "lambda?");
+                            node = try self.pop();
+                            // return cc(self);
+                            // return cc(self);
+                            continue;
                         }
                     }
                     try self.push(pair.snd); //args
                     try self.push(pair.fst); // f
                     // self.printStack();
-                    try self._eval();
+                    try self._eval(VM._keepOnStack);
                     // apply:
                     const f = try self.pop();
-                    try self.protect(f);
                     if (f.id == .primitive) {
-                        if (f.cast(.primitive).body == &_recur) {
-                                std.debug.print(">>\n", .{});
-                                // _ = try self.pop();
-                                self.printStack();
-                                try self._evalList();
-                                self.env.cast(.pair).fst.cast(.pair).snd.cast(.pair).fst = try self.pop();
-                                // Node.debugprint(self.env.cast(.pair).fst);
-                                // self.printStack();
-                                // replace args in env
-                                // Node.debugprint(try self.head());
-                                // try self.evalSeq();
-                                // Node.debugprint(try self.head());
-                            // const res = try self.pop();
-                            // self.env = try self.pop();
-                            // try self.push(res);
-                                // const res = try self.pop();
-                                // self.env = try self.pop();
-                                // try self.push(res);
-                                continue;
-                                 // self.pop
-                        }
-                        try f.cast(.primitive).body(self);
-                        _ = try self.unprotect();
-                        return;
+                        // return @call(.always_tail, f.cast(.primitive).body, .{self, cc});
+                        return  f.cast(.primitive).body(self, cc);
+                        // try f.cast(.primitive).body(self, _keepOnStack);
+                        // _ = try self.unprotect();
+                        // return cc(self);
                     } else if (f.id == .procedure) {
+                        try self.protect(f);
                         // std.debug.print("procedure>>\n", .{});
                         // Node.debugprint(f);
                         const p = f.cast(.procedure);
                         // Node.debugprint(try self.head());
-                        try self._evalList(); // eval args first
+                        try self._evalList(_keepOnStack); // eval args first
                         // Node.debugprint(p.env, "fact env:");
 
                         const args = try self.pop();
@@ -1060,7 +1117,29 @@ pub const VM = struct {
                         // try self._eval();
                         // self.env = try self.unprotect();
                         continue;
+                    } else if (f.id == .currentCont) {
+                        std.debug.dumpCurrentStackTrace(.{});
+                            std.debug.print("cc>{any}\n", .{cc});
+                        std.debug.print("eval .currentCont\n", .{});
+                        const c = f.cast(.currentCont);
+                        try self._evalList(_keepOnStack); // eval args first
+                        // Node.debugprint(p.env, "fact env:");
+
+                        const args = try self.pop();
+                        _ = &args;
+                        // self.printStack();
+                        self.restoreStack(c);
+                        self.restoreProtected(c);
+                        try self.protect(prevEnv);
+                        try self.push(args.head());
+                        self.printStack();
+                        try self.newNumber(20);
+                        // self.printProtected();
+                        // @panic("boo");
+                        // continue;
+                        return c.cc(self);
                     } else {
+                        std.debug.print("not callable id: {any}\n", .{f.id});
                         return error.NotCallable;
                     }
                 },
@@ -1068,7 +1147,19 @@ pub const VM = struct {
             }
         }
     }
-    pub fn _evalList(self: *VM) anyerror!void {
+    pub fn restoreStack(self: *VM, c:*Node.CurrentCont) void {
+        for (c.stack, 0..) |x,i| {self.stack[i] = x;}
+        self.stackSize = c.stack.len;
+    }
+    pub fn restoreProtected(self: *VM, c:*Node.CurrentCont) void {
+        for (c.protected, 0..) |x,i| {self.protected[i] = x;}
+        self.protectedSize = c.protected.len;
+    }
+    pub fn _keepOnStack(self: *VM) anyerror!void {
+        _ = &self;
+        // do nothing?
+    }
+    pub fn _evalList(self: *VM, cc: Cont) anyerror!void {
         const node = try self.pop();
         try self.protect(node);
         defer self.unprotectOrDie();
@@ -1085,7 +1176,7 @@ pub const VM = struct {
             const p = x.cast(.pair);
             try self.push(p.fst);
             // Node.debugprint(try self.head(), "1:");
-            try self._eval();
+            try self._eval(_keepOnStack); // but if cont drop?
             // xs.appendAssumeCapacity(try self.pop());
             // Node.debugprint(try self.head(), "2:");
             // try self._eval();
@@ -1099,6 +1190,7 @@ pub const VM = struct {
         //     try self.appendToList(); 
         // } // i hope the order is correct (apparently not)..
         for (0..n) |_| { try self.appendToListRev(); } // i hope the order is correct (apparently not)..
+        return cc(self);
         // Node.debugprint(try self.head(), "result:");
         // try self.reverseList(n);
     }
@@ -1135,6 +1227,15 @@ pub const VM = struct {
 // This forms a closure, allowing the created procedure to access variables that were in scope at the time it was defined,
 // even when called from a different scope later.
 // now tco!
+pub fn printResult(vm: *VM) anyerror!void {
+    const res = try vm.pop();
+    // std.debug.dumpCurrentStackTrace(.{});
+    vm.printStack();
+    // vm.printProtected();
+    // try vm.printLastEnv();
+    res.debugprint("res:");
+    // var xs = node; // or nil
+}
 pub fn main() !void {
     const buffer = 
     // \\(begin
@@ -1171,14 +1272,14 @@ pub fn main() !void {
     // \\ )
     // \\ (fact 12 1)
 
-    \\ (define (fact n r)
-    \\   (cond
-    \\     [(zero? n) r]
-    \\     [else (fact (- n 1) (+ r 1))]
-    \\   )
-    \\ )
-    \\ (fact 0 1)
-    \\ (fact 5000 1)
+    // \\ (define (fact n r)
+    // \\   (cond
+    // \\     [(zero? n) r]
+    // \\     [else (fact (- n 1) (+ r 1))]
+    // \\   )
+    // \\ )
+    // \\ (fact 0 1)
+    // \\ (fact 50 1)
 
     // \\ (define (fact n r)
     // \\   (cond
@@ -1187,6 +1288,9 @@ pub fn main() !void {
     // \\   )
     // \\ )
     // \\ (fact 5 1)
+    // \\ (+ 1 (call/cc (lambda (cc) (+ 20 300))))
+    \\ (+ 1 (call/cc (lambda (cc) (+ 20 (cc 300)))))
+    // \\ (+ 1  ((lambda (cc) (+ 20 300)) 5))
 
     //
         // \\ '(+ 2 3) '(quote (1 2 . (3))) '(you can 'me) '(+ 2 3)
@@ -1220,13 +1324,8 @@ pub fn main() !void {
     node.debugprint("parsed:");
     // std.debug.print("stack size: {d}\n", .{vm.stackSize});
 
-    try vm._eval();
-    const res = try vm.pop();
-    vm.printStack();
+    try vm._eval(printResult);
     vm.printProtected();
-    // try vm.printLastEnv();
-    res.debugprint("res:");
-    // var xs = node; // or nil
     // while (xs.id != .nil) {
     // // for (xs) |x| {
     //    // try vm.eval();

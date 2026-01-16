@@ -82,11 +82,13 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{
         .name = "scheme",
         .root_module = exe_mod,
+        // .use_llvm = true
     });
 
 const exe_check = b.addExecutable(.{
     .name = "foo",
     .root_module = exe_mod,
+    // .use_llvm = true
 });
 // There is no `b.installArtifact(exe_check);` here.
 

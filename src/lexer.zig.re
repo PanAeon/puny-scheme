@@ -15,7 +15,8 @@ pub const Token = struct {
         rparen,
         identifier,
         boolean,
-        number,
+        intNumber,
+        floatNumber,
         string,
         character,
         vector,
@@ -75,8 +76,8 @@ pub fn _nextToken(yyrecord: *Lexer) Token {
 
             token = "." ; 
 
-            [0-9]+       { return .{ .id = .number, .start = start, .end = yyrecord.yycursor}; }
-            float        { return .{ .id = .number, .start = start, .end = yyrecord.yycursor}; }
+            [0-9]+       { return .{ .id = .intNumber, .start = start, .end = yyrecord.yycursor}; }
+            float        { return .{ .id = .floatNumber, .start = start, .end = yyrecord.yycursor}; }
             "("          { return .{ .id = .lparen, .start = start, .end = yyrecord.yycursor}; }
             ")"          { return .{ .id = .rparen, .start = start, .end = yyrecord.yycursor}; }
             "["          { return .{ .id = .lparen, .start = start, .end = yyrecord.yycursor}; }

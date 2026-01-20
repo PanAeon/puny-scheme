@@ -28,7 +28,7 @@ pub fn build(b: *std.Build) void {
     // to our consumers. We must give it a name because a Zig package can expose
     // multiple modules and consumers will need to be able to specify which
     // module they want to access.
-    const mod = b.addModule("scheme", .{
+    const mod = b.addModule("puny-scheme", .{
         // The root source file is the "entry point" of this module. Users of
         // this module will only be able to access public declarations contained
         // in this file, which means that if you have declarations that you
@@ -40,6 +40,9 @@ pub fn build(b: *std.Build) void {
         // which requires us to specify a target.
         .target = target,
     });
+
+
+
 
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function. While we could add a main function
@@ -71,16 +74,21 @@ pub fn build(b: *std.Build) void {
             // List of modules available for import in source files part of the
             // root module.
             .imports = &.{
-                // Here "scheme" is the name you will use in your source code to
-                // import this module (e.g. `@import("scheme")`). The name is
+                // Here "puny-scheme" is the name you will use in your source code to
+                // import this module (e.g. `@import("puny-scheme")`). The name is
                 // repeated because you are allowed to rename your imports, which
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
-                .{ .name = "scheme", .module = mod },
+                .{ .name = "puny-scheme", .module = mod },
             },
+            .link_libc = true
         });
+    exe_mod.addCSourceFile(.{ .file = b.path("lib/linenoise/linenoise.c")});
+    exe_mod.addIncludePath(b.path("lib/linenoise"));
+
+
     const exe = b.addExecutable(.{
-        .name = "scheme",
+        .name = "puny-scheme",
         .root_module = exe_mod,
         // .use_llvm = true
     });

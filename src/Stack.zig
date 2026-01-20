@@ -56,6 +56,12 @@ pub fn Stack(comptime T: type) type {
             }
             return self.items[self.size - 1];
         }
+        pub fn nth(self: *Self, n:usize) !T {
+            if (self.size < n) {
+                return error.StackUnderflow;
+            }
+            return self.items[self.size - 1 - n];
+        }
         pub fn headRef(self: *Self) !*T {
             if (self.size == 0) {
                 return error.StackUnderflow;

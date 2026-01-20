@@ -3,6 +3,7 @@
 // https://conservatory.scheme.org/schemers/Documents/Standards/R5RS/HTML/r5rs-Z-H-10.html#%_sec_7.1.1
 const std = @import("std");
 
+const LexerError = error{ UnclosedString, UnknownToken };
 pub const Token = struct {
     id: Id,
     start: usize,
@@ -46,11 +47,11 @@ pub const Lexer = struct {
         return .{ .yyinput = text, .yylimit = text.len };
     }
 
-    pub fn nextToken(self:*Lexer) Token {
+    pub fn nextToken(self:*Lexer) LexerError!Token {
        return _nextToken(self);
     }
 };
-pub fn _nextToken(yyrecord: *Lexer) Token {
+pub fn _nextToken(yyrecord: *Lexer) LexerError!Token {
    loop: while(true) {
       const start = yyrecord.yycursor;
         %{
@@ -101,7 +102,8 @@ pub fn _nextToken(yyrecord: *Lexer) Token {
             "#\\".       { return .{ .id = .character, .start = start, .end = yyrecord.yycursor}; }
             [ \r\n\t]+   { continue :loop; }
             comment      { continue :loop; }
-            *            { std.debug.panic("unknown token: '{s}'", .{yyrecord.yyinput[start..yyrecord.yycursor]}); }
+            "\""         { return error.UnclosedString; }
+            *            { std.debug.print("unknown token: '{s}'", .{yyrecord.yyinput[start..yyrecord.yycursor]}); return error.UnknownToken; }
             $            { return .{ .id = .eof, .start = start, .end = yyrecord.yycursor}; }
         %}
     }

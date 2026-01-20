@@ -1,9 +1,39 @@
 ;  
 ; 
 ;
+(define (caar x) (car (car x)))
+(define (cadr x) (car (cdr x)))
+(define (cdar x) (cdr (car x)))
+(define (cddr x) (cdr (cdr x)))
 
-(+ 2 3 4 5)
+(define (sub1 n) (- n 1))
+(let fac ([n 10])
+    (if (zero? n)
+        1
+        (* n (fac (sub1 n)))))
 
+; cool, but we need variable number of lists
+(define (append list1 list2)
+        (if (null? list1) list2
+            (cons (car list1) (append (cdr list1) list2))))
+;(append '(1 2 3) '(4 5 6))
+;; (+ 2 3 4 5)
+(define (length xs)
+        (if (null? xs) 0
+            (+ 1 (length (cdr xs)))))
+
+(define (member? x list)
+     (if (null? list) #f                                ;(1)
+         (if (equal? x (car list)) #t                   ;(2)
+              (member? x (cdr list)))))                 ;(3)
+
+(define list (lambda x x))
+
+(define (make-list n . f) 
+     (if (= 0 n) '()
+       (if (null? f) (cons 0 (make-list (- n 1)))
+            (cons (car f) (make-list (- n 1) (car f)))
+         )))
      ; (define retry #f)
      ; (define factorial
      ;   (lambda (x)

@@ -1,21 +1,273 @@
-;  
-; 
 ;
+;
+;
+; The Schem Porgramming language, 2nd. end R. Kent Dybvig [x](https://www.scheme.com/tspl2d/)
+; The three implementation model for scheme https://www.cs.unc.edu/xcms/wpfiles/dissertations/dybvig.pdf
+; Norvig PAIP https://norvig.github.io/paip-lisp/#/chapter22
+;
+
+;; possible match impl:
+;; https://github.com/shirok/Gauche/blob/master/libsrc/util/match-impl.scm
+;; pattern matching ref: https://docs.racket-lang.org/reference/match.html
+
+;; Optimizations
+;; * Lexical addressing? (De-Brujin inexes)
+;; * Tagged pointers
+
+;; GC
+;; An Efﬁcient Non-Moving Garbage Collector for Functional Languages Katsuhiro Ueno Atsushi Ohori Toshiaki Otomo 
+;; HAMT
+
 (define (caar x) (car (car x)))
 (define (cadr x) (car (cdr x)))
 (define (cdar x) (cdr (car x)))
 (define (cddr x) (cdr (cdr x)))
 
-(define (sub1 n) (- n 1))
-(let fac ([n 10])
-    (if (zero? n)
-        1
-        (* n (fac (sub1 n)))))
+(define (caaar x) (car (car (car x))))
+(define (caadr x) (car (car (cdr x))))
+(define (cadar x) (car (cdr (car x))))
+(define (caddr x) (car (cdr (cdr x))))
+(define (cdaar x) (cdr (car (car x))))
+(define (cdadr x) (cdr (car (cdr x))))
+(define (cddar x) (cdr (cdr (car x))))
+(define (cdddr x) (cdr (cdr (cdr x))))
+(define (caaaar x) (car (car (car (car x)))))
+(define (caaadr x) (car (car (car (cdr x)))))
+(define (caadar x) (car (car (cdr (car x)))))
+(define (caaddr x) (car (car (cdr (cdr x)))))
+(define (cadaar x) (car (cdr (car (car x)))))
+(define (cadadr x) (car (cdr (car (cdr x)))))
+(define (caddar x) (car (cdr (cdr (car x)))))
+(define (cadddr x) (car (cdr (cdr (cdr x)))))
+(define (cdaaar x) (cdr (car (car (car x)))))
+(define (cdaadr x) (cdr (car (car (cdr x)))))
+(define (cdadar x) (cdr (car (cdr (car x)))))
+(define (cdaddr x) (cdr (car (cdr (cdr x)))))
+(define (cddaar x) (cdr (cdr (car (car x)))))
+(define (cddadr x) (cdr (cdr (car (cdr x)))))
+(define (cdddar x) (cdr (cdr (cdr (car x)))))
+(define (cddddr x) (cdr (cdr (cdr (cdr x)))))
 
+(define (first x) (car x))
+(define (head x) (car x))
+(define (tail x) (cdr x))
+(define (rest x) (cdr x))
+(define nil '())
+(define empty '())
+(define (empty? x) (null? x))
+(define (nil? x) (null? x))
 ; cool, but we need variable number of lists
 (define (append list1 list2)
         (if (null? list1) list2
             (cons (car list1) (append (cdr list1) list2))))
+
+(define (map f lst)
+  (cond
+    [(empty? lst) empty]
+    [else (cons (f (first lst))
+                (map f (rest lst)))]))
+
+
+(define (memv x xs) 
+  (cond 
+    [(empty? xs) #f]
+    [(eqv? x (head xs)) xs]
+    [else (memv x (tail xs))]))
+
+(define (memq x xs) 
+  (cond 
+    [(empty? xs) #f]
+    [(eq? x (head xs)) xs]
+    [else (memq x (tail xs))]))
+
+(define (member x xs) 
+  (cond 
+    [(empty? xs) #f]
+    [(equal? x (head xs)) xs]
+    [else (member x (tail xs))]))
+
+(define (assoc x xs) 
+  (cond 
+    [(empty? xs) #f]
+    [(equal? x (head (head xs))) (head xs)]
+    [else (assoc x (tail xs))]))
+
+(define (assq x xs) 
+  (cond 
+    [(empty? xs) #f]
+    [(eq? x (head (head xs))) (head xs)]
+    [else (assq x (tail xs))]))
+
+(define (assv x xs) 
+  (cond 
+    [(empty? xs) #f]
+    [(eqv? x (head (head xs))) (head xs)]
+    [else (assv x (tail xs))]))
+
+(define (flatten xs)
+  (cond
+    [(empty? xs) empty]
+    [else (append (first xs)
+                (flatten (rest xs))])))
+
+;; I prey for the gods of tco
+(define (flatMap f lst)
+   (flatten (map f lst)))
+
+(define (add1 x) (+ 1 x))
+(define list (lambda x x))
+;;; -------------------------------------------
+(define read #f) ;; TODO: actually add read
+
+;;; ------------- pattern matching ------------
+;;; -------------------------------------------
+;; (define-macro (foo expr)
+;;   ;; (display expr)
+;;   (if (equal? '+ (car expr))
+;;     (set-car! expr '-)
+;;     (set-car! expr '+))
+;;   expr)
+
+;; TODO: macroexpand?
+
+;; (define-macro (quasiquote xs)
+;;     (define (iter x)
+;;         (cond 
+;;             [(and (pair? x) (equal? 'unquote (head x))) (list (eval (head (tail x))))]
+;;             [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval (head (tail x)))]
+;;             [(pair? x) (append (iter (head x)) (iter (tail x)))]
+;;             [(nil? x) '()]
+;;             [else (list x)]))
+;;     (list 'quote (iter xs)))
+
+;; return f that reconstructs list?
+(define-macro (quasiquote xs)
+    (define (qq-expand x)
+      (cond 
+            [(and (pair? x) (equal? 'unquote (head x)))  (list (eval (head (tail x))))]
+            [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval (head (tail x)))]
+            [else (list (qq-iter x))]))
+    (define (qq-iter x)
+        (cond 
+            [(and (pair? x) (equal? 'unquote (head x)))  ( eval (head (tail x)))]
+            [(and (pair? x) (equal? 'unquote-splicing (head x))) (error "invalid context within quasiquote")]
+            [(pair? x) (flatten (map qq-expand x))]
+            [else x]))
+    (list 'quote  (qq-iter xs)))
+
+
+(define gensym-id 0)
+
+(define (gensym) 
+  (let ((i gensym-id))
+    (begin 
+      (set! gensym-id (+ 1 i))
+      (string->atom (string-append "gensym-" (number->string i))))))
+
+(define-macro (foo expr)
+  (case (car expr)
+    ((+) (set-car! expr '-))
+    ((-) (set-car! expr '+)))
+  expr)
+
+(define-macro (foo expr)
+  (list (case (car expr) ((+) '-) ((-) '+))
+        (cadr expr)
+        (caddr expr)))
+
+(define-macro (when expr body)
+  (let ((tmp (gensym)))
+    `(let ((,tmp ,expr))
+       (if ,tmp
+           (begin
+             ,@body) (begin)))))
+
+(define-macro (aif test true false)
+  `(let ((it ,test))
+     (if it
+         ,true
+         ,false)))
+
+;; (let ((alist '((a . 10) (b . 20) (c . 30))))
+;;   (aif (assoc 'a alist)
+;;        (begin
+;;          (display (cdr it))
+;;          (newline)) (begin)))
+;; (define-macro (alist . body)
+;;   (if (null? body)
+;;       ()
+;;       `(cons (cons ,(car body) ,(cadr body)) (alist ,@(cddr body)))))
+
+;; (alist "foo" 10 "bar" 20 "baz" 30)
+
+;; (define-macro (when expr body)
+;;   `(let ((tmp ,expr))
+;;      (if tmp
+;;          (begin
+;;            ,@body)
+;;          (begin))))
+;;
+;; (let ((tmp 1000))
+;;   (when (= tmp 1000)
+;;     (display tmp)
+;;     (newline)))
+;; (define-macro (when test . body)
+;;   `(if ,test 
+;;        (begin
+;;          ,@body) (begin)))
+;;
+;; (when (zero? 0) (display "x"))
+;; (if ((zero? x ) ) (begin ((display "x" ) (display " = " ) (display "zero" ) (newline ) ) ) )
+;;; -------------------------------------------
+;; (define __transform 
+;;   (lambda () 
+;;     (foreach patterns if matches syntax then return template)))
+;;
+;; (define-syntax while
+;;   (syntax-rules (=> ? )
+;;     ((while condition body ...) <template>)
+;;     ((while condition body ...) <template1>)))
+;;
+;; (define-syntax while
+;;   (syntax-rules ()
+;;     ((while condition body ...)
+;;      (let loop ()
+;;        (if condition
+;;            (begin
+;;              body ...
+;;              (loop))
+;;            #f)))))
+;;; -------------------------------------------
+
+; FIXME:  (rest .nil) can't head on atom
+
+
+(define (call/cc x) (call/cc x))
+(define (call-with-current-continuation x) (call/cc x))
+
+
+(define (my-length lst)
+  ; local function iter:
+  (define (iter lst len)
+    (cond
+      [(empty? lst) len]
+      [else (iter (rest lst) (+ len 1))]))
+  ; body of my-length calls iter:
+  (iter lst 0))
+
+(define (reverse l)
+  (define (iter in out)
+    (if (pair? in)
+        (iter (cdr in) (cons (car in) out))
+        out))
+  (iter l '()))
+
+;; (define (sub1 n) (- n 1))
+;; (let fac ([n 10])
+;;     (if (zero? n)
+;;         1
+;;         (* n (fac (sub1 n)))))
+
 ;(append '(1 2 3) '(4 5 6))
 ;; (+ 2 3 4 5)
 (define (length xs)
@@ -27,13 +279,25 @@
          (if (equal? x (car list)) #t                   ;(2)
               (member? x (cdr list)))))                 ;(3)
 
-(define list (lambda x x))
 
 (define (make-list n . f) 
      (if (= 0 n) '()
        (if (null? f) (cons 0 (make-list (- n 1)))
             (cons (car f) (make-list (- n 1) (car f)))
          )))
+
+;; (define (remove-dups l)
+;;   (cond
+;;     [(empty? l) empty]
+;;     [(empty? (rest l)) l]
+;;     [else
+;;      (let ([i (first l)])
+;;        (if (equal? i (first (rest l)))
+;;            (remove-dups (rest l))
+;;            (cons i (remove-dups (rest l)))))]))
+;; (remove-dups (list "a" "b" "b" "b" "c" "c"))
+
+
      ; (define retry #f)
      ; (define factorial
      ;   (lambda (x)
@@ -129,3 +393,98 @@
 ;      )
 ;    )
 ;  (mysumm 0)
+
+; FIXME: let begin ...
+
+; TODO: make the interpereter work
+
+(define interpret #f)
+(let ()
+  (begin
+  ;; primitive-environment is an environment containing a small
+  ;; number of primitive procedures; it can be extended easily
+  ;; to include additional primitives.
+  (define primitive-environment
+    (list (cons 'apply apply)
+          (cons 'assq assq)
+          (cons 'call/cc call/cc)
+          (cons 'car car)
+          (cons 'cadr cadr)
+          (cons 'caddr caddr)
+          (cons 'cadddr cadddr)
+          (cons 'cddr cddr)
+          (cons 'cdr cdr)
+          (cons 'cons cons)
+          (cons 'eq? eq?)
+          (cons 'list list)
+          (cons 'map map)
+          (cons 'memv memv)
+          (cons 'null? null?)
+          (cons 'pair? pair?)
+          (cons 'read read)
+          (cons 'set-car! set-car!)
+          (cons 'set-cdr! set-cdr!)
+          (cons 'symbol? symbol?)))
+
+  ;; new-env returns a new environment from a formal parameter
+  ;; specification, a list of actual parameters, and an outer
+  ;; environment.  The symbol? test identifies "improper"
+  ;; argument lists.  Environments are association lists,
+  ;; associating variables with values.
+  (define new-env
+    (lambda (formals actuals env)
+      (cond
+        ((null? formals) env)
+        ((symbol? formals) (cons (cons formals actuals) env))
+        (else
+         (cons (cons (car formals) (car actuals))
+               (new-env (cdr formals) (cdr actuals) env))))))
+
+  ;; lookup finds the value of the variable var in the environment
+  ;; env, using assq.  Assumes var is bound in env.
+  (define lookup
+    (lambda (var env)
+      (cdr (assq var env))))
+
+  ;; assign is similar to lookup but alters the binding of the
+  ;; variable var in the environment env by changing the cdr of
+  ;; association pair
+  (define assign
+    (lambda (var val env)
+      (set-cdr! (assq var env) val)))
+
+  ;; exec evaluates the expression, recognizing all core forms.
+  (define exec
+    (lambda (exp env)
+      (cond
+        ((symbol? exp) (lookup exp env))
+        ((pair? exp)
+         (case (car exp)
+           ((quote) (cadr exp))
+           ((lambda)
+            (lambda vals
+              (let ((env (new-env (cadr exp) vals env)))
+                (let loop ((exps (cddr exp)))
+                   (if (null? (cdr exps))
+                       (exec (car exps) env)
+                       (begin
+                          (exec (car exps) env)
+                          (loop (cdr exps))))))))
+           ((if)
+            (if (exec (cadr exp) env)
+                (exec (caddr exp) env)
+                (exec (cadddr exp) env)))
+           ((set!)
+            (assign (cadr exp)
+                    (exec (caddr exp) env)
+                    env))
+           (else
+            (apply (exec (car exp) env)
+                   (map (lambda (x) (exec x env))
+                        (cdr exp))))))
+        (else exp))))
+
+  ;; interpret starts execution with the primitive environment.
+(set! interpret
+    (lambda (exp)
+      (exec exp  primitive-environment)))))

@@ -3,7 +3,7 @@
 // https://conservatory.scheme.org/schemers/Documents/Standards/R5RS/HTML/r5rs-Z-H-10.html#%_sec_7.1.1
 const std = @import("std");
 
-const LexerError = error{ UnclosedString, UnknownToken };
+pub const LexerError = error{ UnclosedString, UnknownToken };
 pub const Token = struct {
     id: Id,
     start: usize,
@@ -69,7 +69,7 @@ pub fn _nextToken(yyrecord: *Lexer) LexerError!Token {
 
             identifier = (initial subsequent*) | peculiar_id;
             str = ["] ([^"\\] | [\\][^])* ["];
-            comment = ";"[^\n]*"\n";
+            comment = ";"[^\n]*;
             // floating-point numbers
             frac  = [0-9]* "." [0-9]+ | [0-9]+ ".";
             exp   = 'e' [+-]? [0-9]+;

@@ -35,8 +35,9 @@ pub const @"#f": NodePtr = NodePtr.initU64(3, .{ .id = .bool });
 //   Data Bits  48-bit Address
 //              7fff 7d55 16f0
 const CanonicalAddressSize:u64 = 48;
-const PtrMask:u64 = 0x0000FFFFFFFFFFFF;
-const IntMask:u64 = 0x00000000FFFFFFFF;
+const PtrMask:u64   = 0x0000FFFFFFFFFFFF;
+const FloatMask:u64 = 0x00000000FFFFFFFF;
+const IntMask:u64   = 0x0000FFFFFFFFFFFF;
 
 //credit https://vectrx.substack.com/p/pointer-tagging-in-c-the-art-of-packing
 pub const NodePtr = struct {
@@ -129,31 +130,31 @@ pub const NodePtr = struct {
         return self.equal(&@"#t");
     }
 
-    pub fn getIntValue(self: *const NodePtr) i32 {
+    pub fn getIntValue(self: *const NodePtr) i48 {
         if (self.getId() != .intNumber) {
             std.debug.panic("can't get intvalue from: {}", .{self.getId()});
         }
-        return @bitCast(@as(u32, @truncate(self.ptr & IntMask)));
+        return @bitCast(@as(u48, @truncate(self.ptr & IntMask)));
     }
-    pub fn tryGetIntValue(self: *const NodePtr) anyerror!i32 {
+    pub fn tryGetIntValue(self: *const NodePtr) anyerror!i48 {
         if (self.getId() != .intNumber) {
             std.debug.print("is not int: {d}", .{self.getId()});
             return error.IllegalArgument;
         }
-        return @bitCast(@as(u32, @truncate(self.ptr & IntMask)));
+        return @bitCast(@as(u48, @truncate(self.ptr & IntMask)));
     }
     
     pub fn getFloatValue(self: *const NodePtr) f32 {
         if (self.getId() != .floatNumber) {
             std.debug.panic("can't get float value from: {}", .{self.getId()});
         }
-        return @bitCast(@as(u32, @truncate(self.ptr & IntMask)));
+        return @bitCast(@as(u32, @truncate(self.ptr & FloatMask)));
     }
     pub fn tryGetFloatValue(self: *const NodePtr) anyerror!f32 {
         if (self.getId() != .floatNumber) {
             std.debug.panic("can't get float value from: {}", .{self.getId()});
         }
-        return @bitCast(@as(u32, @truncate(self.ptr & IntMask)));
+        return @bitCast(@as(u32, @truncate(self.ptr & FloatMask)));
     }
 
     pub fn equal(a: *const NodePtr, b: *const NodePtr) bool {
@@ -170,8 +171,7 @@ pub const NodePtr = struct {
     pub fn tryCast(self: *const NodePtr, comptime id: Id) anyerror!*id.Type() {
         if (self.getId() != id) {
             std.debug.print("{} is not  {}\n", .{self.getId(), id});
-            @panic("where?");
-            // return error.IllegalArgument;
+            return error.IllegalArgument;
         }
         return @alignCast(@fieldParentPtr("base", self.raw()));
     }
@@ -322,7 +322,7 @@ pub const NodePtr = struct {
         return self.cast(.pair).snd;
     }
 
-    pub fn len(self: *const NodePtr) i32 {
+    pub fn len(self: *const NodePtr) i48 {
         if (self.getId() == .nil) {
             return 0;
         } else if (self.getId() == .pair) {
@@ -342,6 +342,25 @@ pub const NodePtr = struct {
     }
 
 };
+
+
+pub fn intNumberFromPtr(ptr: *NodePtr) i48 {
+    const maskedPtr:u64 = @intFromPtr(ptr) & PtrMask;
+    const truncated: u48 = @truncate(maskedPtr);
+    return @bitCast(truncated);
+}
+
+pub fn ptrFromIntNumber(num: i48) *NodePtr {
+    var masked: u64 = @as(u48, @bitCast(num));
+    if (builtin.cpu.arch == .x86_64) {
+        const signBit = @as(u64, 1) << @as(u64, 47);
+        const signExtensionBits:u64 = 0xFFFF000000000000;
+        if ((masked & signBit) != 0) {
+          masked |= signExtensionBits;
+        }
+    }
+    return @ptrFromInt(masked);
+}
 
 
 pub const Node = struct {
@@ -440,7 +459,7 @@ pub const Parser = struct {
                 }
             },
             .intNumber => {
-                const n = try std.fmt.parseInt(i32, self.token.slice(self.lexer.yyinput), 0);
+                const n = try std.fmt.parseInt(i48, self.token.slice(self.lexer.yyinput), 0);
                 try self.vm.newIntNumber(n);
             },
             .floatNumber => {
@@ -527,18 +546,18 @@ pub const Parser = struct {
 
 
 
-pub fn assertArityEq(expected: i32, actual: i32) anyerror!void {
+pub fn assertArityEq(expected: i48, actual: i48) anyerror!void {
     if (expected != actual) {
         return error.ArityMismatch;
     }
 }
-pub fn assertArityGreaterOrEq(expected: i32, actual: i32) anyerror!void {
+pub fn assertArityGreaterOrEq(expected: i48, actual: i48) anyerror!void {
     if (actual < expected) {
         return error.ArityMismatch;
     }
 }
 
-pub fn hasFloats(vm: *VM, n: i32) bool {
+pub fn hasFloats(vm: *VM, n: i48) bool {
     for (0..@intCast(n)) |i| {
         const j = vm.returnStack.size - 1 - i ;
         if (j < 0) {
@@ -553,7 +572,7 @@ pub fn hasFloats(vm: *VM, n: i32) bool {
 
 pub fn __set(vm: *VM) anyerror!void {
     _ = try vm.returnStack.pop();
-    vm.printReturnStack();
+    // vm.printReturnStack();
     const value = try vm.returnStack.pop();
     const name = (try (try vm.returnStack.pop()).tryCast(.atom)).name;
     if (getEnvRef(vm.env, name)) |ref| {
@@ -573,7 +592,7 @@ pub fn apply(vm: *VM) anyerror!void {
     const args = (try vm.returnStack.pop());
     // const f = pair.snd.head();
     const n =args.len();
-    try vm.pushStackFrame(vm.getBuiltin("ap"), vm.env, n, .{.isReturn = true});
+    try vm.pushStackFrame(vm.builtins.__ap, vm.env, n, .{.isReturn = true});
     try vm.returnStack.push(args);
     try vm._evalList();
     try vm.pushStackFrame(f, vm.env, args.len(), .{});
@@ -671,18 +690,19 @@ pub fn _define(vm: *VM) anyerror!void {
     }
 }
 
+// yeah, only we need to expand all macros first...
 pub fn doLexicalScoping(vm: *VM, proc: *Node.Procedure) void {
     proc.optimized = traverseLambda(vm, proc.body, proc.args, proc.env) catch { @panic("something went wrong"); };
-    proc.optimized.?.debugprint("optimized");
+    // proc.optimized.?.debugprint("optimized");
     vm.protectStack.clear();
 }
-pub fn getArgPos(args: NodePtr, name: []const u8) ?struct {i32, i32} {
-    var i:i32 = 0;
+pub fn getArgPos(args: NodePtr, name: []const u8) ?i48 {
+    var i:i48 = 0;
     var xs = args;
     while (xs.getId() == .pair) {
         const p = xs.cast(.pair);
         if (std.mem.eql(u8, name, p.fst.cast(.atom).name)) {
-            return .{0, i};
+            return i;
         }
         i += 1;
         xs = p.snd;
@@ -707,18 +727,20 @@ pub fn traverseLambda(vm: *VM, node: NodePtr, args: NodePtr, env: NodePtr) anyer
         },
         .atom => {
             const atom = node.cast(.atom);
-            var coords = getArgPos(args, atom.name);
-            if (coords == null) {
-                coords = getEnvPos(env, atom.name);
-                if (coords) |*c| {c.@"0" += 1; }
-            }
-            if (coords) |c| {
+            if (getArgPos(args, atom.name)) |pos| {
                 try vm.newList();
-                try vm.newIntNumber(c.@"1");
+                try vm.newIntNumber(pos);
                 try vm.appendToList();
-                try vm.newIntNumber(c.@"0");
+                try vm.returnStack.push(vm.builtins.__retrieveArg);
                 try vm.appendToList();
-                try vm.newAtom("__retrieve");
+                const res = try vm.returnStack.pop();
+                vm.protect(res);
+                return res;
+            } if (getEnvRef(env, atom.name)) |ref| { // ref is a *NodePtr, so we can pack it
+                try vm.newList();
+                try vm.newIntNumber(intNumberFromPtr(ref));
+                try vm.appendToList();
+                try vm.returnStack.push(vm.builtins.__retrieve);
                 try vm.appendToList();
                 const res = try vm.returnStack.pop();
                 vm.protect(res);
@@ -771,7 +793,7 @@ pub fn __sub(vm: *VM) anyerror!void {
         }
         try vm.newFloatNumber(res);
     } else {
-        var res:i32 = (try (try vm.returnStack.pop()).tryGetIntValue());
+        var res:i48 = (try (try vm.returnStack.pop()).tryGetIntValue());
         if (n == 1) {
           try vm.newIntNumber(-res);
           return;
@@ -988,7 +1010,7 @@ pub fn __add(vm: *VM) anyerror!void {
         }
         try vm.newFloatNumber(res);
     } else {
-        var res:i32 = 0;
+        var res:i48 = 0;
         for (0..@intCast(n)) |_|{
             res += (try (try vm.returnStack.pop()).tryGetIntValue());
         }
@@ -1055,7 +1077,7 @@ pub fn __mul(vm: *VM) anyerror!void {
         }
         try vm.newFloatNumber(res);
     } else {
-        var res:i32 = 1;
+        var res:i48 = 1;
         for (0..@intCast(n)) |_|{
             res *= (try (try vm.returnStack.pop()).tryGetIntValue());
         }
@@ -1076,7 +1098,7 @@ pub fn __div(vm: *VM) anyerror!void {
         res /= try (try vm.returnStack.pop()).convertToFloat();
         try vm.newFloatNumber(res);
     } else {
-        var res:i32 = (try (try vm.returnStack.pop()).tryGetIntValue());
+        var res:i48 = (try (try vm.returnStack.pop()).tryGetIntValue());
         if (n == 1) {
             if (res == 0) {
                 return error.IllegalArgument;
@@ -1119,6 +1141,25 @@ pub fn _print(vm: *VM) anyerror!void {
     const a = try vm.returnStack.pop();
     a.print(); // todo: prettyprint..
     try vm.returnStack.push(_void);
+}
+pub fn __time(vm: *VM) anyerror!void { // for simplicity nested time not allowed.
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(1, n);
+    vm.stats.startTime = try std.time.Instant.now();
+    vm.stats.numAllocs = 0;
+    vm.stats.numAllocConses = 0;
+    const a = try vm.returnStack.pop();
+    try vm.pushStackFrame(vm.getBuiltin("__time1"), vm.env, 1, .{.isReturn = true});
+    try vm.pushStackFrame(a, vm.env, 0, .{});
+}
+pub fn __time1(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(1, n);
+    const now = try std.time.Instant.now();
+    const elapsed = now.since(vm.stats.startTime) / 1000_000;
+    std.debug.print("* Elapsed: {d}ms\n* Total allocs: {d}\n* Cons Allocs: {d}\n", .{elapsed, vm.stats.numAllocs, vm.stats.numAllocConses});
+    // const a = try vm.returnStack.pop();
+    // try vm.pushStackFrame(a, vm.env, 0, .{});
 }
 pub fn __eval(vm: *VM) anyerror!void {
     const n = (try vm.returnStack.pop()).getIntValue();
@@ -1596,7 +1637,7 @@ pub fn __ap0(vm: *VM) anyerror!void {
     vm.protect(f);
     if (f.getId() == .procedure or f.getId() == .currentCont or f.getId() == .primitive) {
         if (f.isMacro()) {
-            try vm.pushStackFrame(vm.getBuiltin("__ap"), vm.env, n, .{.isReturn = true});
+            try vm.pushStackFrame(vm.builtins.__ap, vm.env, n, .{.isReturn = true});
             var args = (try vm.returnStack.pop());
             try vm.returnStack.push(f);
             while (args.getId() != .nil) { // TODO: maybe just push args all together..
@@ -1605,12 +1646,32 @@ pub fn __ap0(vm: *VM) anyerror!void {
             }
             // vm.printReturnStack();
         } else {
-            try vm.pushStackFrame(vm.getBuiltin("__ap"), vm.env, n, .{.isReturn = true});
+            try vm.pushStackFrame(vm.builtins.__ap, vm.env, n, .{.isReturn = true});
             try vm._evalList();
             try vm.returnStack.push(f);
         }
     } else {
         return error.NotCallable;
+    }
+}
+pub fn __retrieve(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(1, n);
+    const num = (try vm.returnStack.pop()).getIntValue();
+    const ptr = ptrFromIntNumber(num);
+
+    try vm.returnStack.push(ptr.*);
+}
+pub fn __retrieveArg(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(1, n);
+    const num = (try vm.returnStack.pop()).getIntValue();
+
+    if (getEnvByPos(vm.env, 0, num)) |y| {
+        try vm.returnStack.push(y);
+    } else {
+        std.debug.print("aaah wrong atom pos: {d}{d}\n", .{0, num});
+        return error.UnknownName;
     }
 }
 pub fn __ap(vm: *VM) anyerror!void {
@@ -1668,7 +1729,7 @@ pub fn __ap(vm: *VM) anyerror!void {
         vm.protect(args);
         // try self.returnStack.push(self.env);
         // try self.push(self.env);
-        if (!f.isMacro()) { // FIXME: ???
+        if (!f.isMacro()) {
           vm.env = p.env;
         }
         // p.args.debugprint("names, we pushing to env"); !!
@@ -1680,14 +1741,14 @@ pub fn __ap(vm: *VM) anyerror!void {
         try vm.returnStack.push(args); // then data?
         try vm.newEnv();
         if (f.isMacro()) {
-            try vm.pushStackFrame(vm.getBuiltin("__exec"), vm.env, 0, .{.isReturn = true});
+            try vm.pushStackFrame(vm.builtins.__exec, vm.env, 0, .{.isReturn = true});
             try vm.pushStackFrame(p.body, vm.env, 0, .{});
         } else {
-            if (p.optimized) |opt| {
-                try vm.pushStackFrame(opt, vm.env, 0, .{});
-            } else {
+            // if (p.optimized) |opt| {
+            //     try vm.pushStackFrame(opt, vm.env, 0, .{});
+            // } else {
                 try vm.pushStackFrame(p.body, vm.env, 0, .{});
-            }
+            // }
         }
     } else if (f.getId() == .currentCont) {
         try vm.restore(f.cast(.currentCont));
@@ -1723,7 +1784,7 @@ pub fn __if1(vm: *VM) anyerror!void {
     }
 }
 
-pub fn getEnvByPos(env: NodePtr, _level: i32, _pos: i32) ?NodePtr {
+pub fn getEnvByPos(env: NodePtr, _level: i48, _pos: i48) ?NodePtr {
     var level = _level;
     var current = env;
     while (level >= 0 and current.getId() != .nil) {
@@ -1745,6 +1806,7 @@ pub fn getEnvByPos(env: NodePtr, _level: i32, _pos: i32) ?NodePtr {
     }
     return null;
 }
+
 pub fn getEnv(env: NodePtr, name: []const u8) ?NodePtr {
     var current = env;
     while (current.getId() != .nil) {
@@ -1760,29 +1822,6 @@ pub fn getEnv(env: NodePtr, name: []const u8) ?NodePtr {
             names = names.cast(.pair).snd;
             data = data.cast(.pair).snd;
         }
-        current = p.snd;
-    }
-    return null;
-}
-pub fn getEnvPos(env: NodePtr, name: []const u8) ?struct {i32,i32} {
-    var level:i32 = 0;
-    var pos:i32 = 0;
-    var current = env;
-    while (current.getId() != .nil) {
-        var p = current.cast(.pair);
-        const frame = p.fst.cast(.pair);
-        var names = frame.fst;
-        var data = frame.snd.cast(.pair).fst;
-        while (names.getId() != .nil) {
-            const n = names.cast(.pair).fst.cast(.atom);
-            if (std.mem.eql(u8, n.name, name)) {
-                return .{level, pos};
-            }
-            names = names.cast(.pair).snd;
-            pos += 1;
-            data = data.cast(.pair).snd;
-        }
-        level += 1;
         current = p.snd;
     }
     return null;
@@ -1809,13 +1848,13 @@ pub fn getEnvRef(env: NodePtr, name: []const u8) ?*NodePtr {
 pub const MaxStack: usize = 1024;
 pub const MaxReturnStack: usize = 1024;
 pub const MaxProtectStack: usize = 1024;
-pub const InitialGCThreshold: usize = 8; // 8?
+pub const InitialGCThreshold: usize = 8;
 
 pub const StackFrame = struct {
     expr: NodePtr,
     env: NodePtr,
     flags: Flags,
-    numargs: i32,
+    numargs: i48,
 
     const Flags = packed struct(u64) { isReturn: bool = false, _: u63 = 0 };
 };
@@ -1832,6 +1871,22 @@ pub const VM = struct {
     protectStack: Stack(NodePtr) = undefined,
     disableGC: bool = false,
     verboseGC: bool = true,
+    builtins: Builtins = .{},
+    stats: Stats = .{},
+    
+    pub const Builtins = struct {
+        __retrieve: NodePtr = _void,
+        __retrieveArg: NodePtr = _void,
+        __ap: NodePtr = _void,
+        __ap0: NodePtr = _void,
+        __exec: NodePtr = _void,
+    };
+
+    pub const Stats = struct {
+        numAllocs: u64 = 0,
+        numAllocConses: u64 = 0,
+        startTime: std.time.Instant = undefined,
+    };
 
     pub fn init(allocator: std.mem.Allocator, verboseGC: bool) !*VM {
         const vm = try allocator.create(VM);
@@ -1844,6 +1899,7 @@ pub const VM = struct {
         };
         try vm.createInitialEnv();
         vm.topLevelEnv = vm.env;
+        vm.stats.startTime = try std.time.Instant.now();
         return vm;
     }
     pub fn destroy(self: *VM) void {
@@ -1858,7 +1914,7 @@ pub const VM = struct {
         self.protectStack.deinit(self.allocator);
         self.allocator.destroy(self);
     }
-    pub fn pushStackFrame(self: *VM, expr: NodePtr, env: NodePtr, numargs:i32, flags: StackFrame.Flags) !void {
+    pub fn pushStackFrame(self: *VM, expr: NodePtr, env: NodePtr, numargs:i48, flags: StackFrame.Flags) !void {
         try self.callStack.push(.{
             .expr = expr,
             .env  = env,
@@ -1885,6 +1941,7 @@ pub const VM = struct {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
+        self.stats.numAllocs +%= 1;
         const l = try self.allocator.create(Node.Procedure);
         l.* = .{
             .args = try self.returnStack.pop(),
@@ -1903,6 +1960,7 @@ pub const VM = struct {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
+        self.stats.numAllocs +%= 1;
         const l = try self.allocator.create(Node.String);
         l.* = .{
             .s = try self.allocator.dupe(u8, xs),
@@ -1917,6 +1975,7 @@ pub const VM = struct {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
+        self.stats.numAllocs +%= 1;
         const l = try self.allocator.create(Node.Atom);
         l.* = .{
             .name = try self.allocator.dupe(u8, xs),
@@ -1931,6 +1990,8 @@ pub const VM = struct {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
+        self.stats.numAllocs +%= 1;
+        self.stats.numAllocConses +%= 1;
         const p = try self.allocator.create(Node.Pair);
         const fst = try self.returnStack.pop();
         const snd = try self.returnStack.pop();
@@ -1945,8 +2006,8 @@ pub const VM = struct {
         self.numObjects += 1;
         try self.returnStack.push(ptr);
     }
-    pub fn newIntNumber(self: *VM, n: i32) !void {
-        try self.returnStack.push(NodePtr.initU64(@as(u32,@bitCast(n)), .{ .id = .intNumber }));
+    pub fn newIntNumber(self: *VM, n: i48) !void {
+        try self.returnStack.push(NodePtr.initU64(@as(u48,@bitCast(n)), .{ .id = .intNumber }));
     }
     pub fn newFloatNumber(self: *VM, n: f32) !void {
         try self.returnStack.push(NodePtr.initU64(@as(u32,@bitCast(n)), .{ .id = .floatNumber }));
@@ -1962,6 +2023,7 @@ pub const VM = struct {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
+        self.stats.numAllocs +%= 1;
         const func = try self.allocator.create(Node.Primitive);
         func.* = .{ .body = f, .name = name, .isMacro = isMacro };
         func.base.next = self.lastNode;
@@ -2017,6 +2079,7 @@ pub const VM = struct {
         if (self.numObjects >= self.maxObjects) {
             self.gc();
         }
+        self.stats.numAllocs +%= 1;
         const cc = try self.allocator.create(Node.CurrentCont);
         const callSt = try self.allocator.alloc(StackFrame, self.callStack.size);
         for (0..self.callStack.size) |i| callSt[i] = self.callStack.items[i];
@@ -2043,6 +2106,8 @@ pub const VM = struct {
           .{"string->atom", @"string->atom"},
           .{"string-append", @"string-append"},
           .{"__returnLast", __returnLast},
+          .{"__retrieve", __retrieve},
+          .{"__retrieveArg", __retrieveArg},
           .{"__ap", __ap},
           .{"__ap0", __ap0},
           .{"__if1", __if1},
@@ -2081,6 +2146,7 @@ pub const VM = struct {
           .{"newline", _newline},
           .{"print", _print},
           .{"eval", __eval},
+          .{"__time1", __time1},
           .{"__exec", __exec},
           .{"printLastEnv", __printLastEnv},
           .{"error", __error},
@@ -2089,6 +2155,7 @@ pub const VM = struct {
           .{"and", __and},
           .{"or", __or},
           .{"cond", __cond},
+          .{"time", __time},
           .{"case", __case},
           .{"let", _let},
           .{"__case1", __case1},
@@ -2122,6 +2189,11 @@ pub const VM = struct {
             try self.appendToList();
         }
         try self.newEnv();
+        self.builtins.__ap = self.getBuiltin("__ap");
+        self.builtins.__ap0 = self.getBuiltin("__ap0");
+        self.builtins.__retrieve = self.getBuiltin("__retrieve");
+        self.builtins.__retrieveArg = self.getBuiltin("__retrieveArg");
+        self.builtins.__exec = self.getBuiltin("__exec");
     }
 
     pub fn markAll(self: *VM) void {
@@ -2249,11 +2321,16 @@ pub const VM = struct {
         return getEnv(self.env, name).?;
     }
     pub fn _evalList(self: *VM) anyerror!void {
-        try self.reverseList();
         var x = try self.returnStack.pop();
+        var n:u64 = 0;
         while (x.getId() != .nil) {
-            try self.pushStackFrame(x.head(), self.env, 0, .{});
+            self.protect(x.head());
             x = x.tail();
+            n += 1;
+        }
+        for(0..n) |_| {
+            const y = try self.protectStack.pop();
+            try self.pushStackFrame(y, self.env, 0, .{});
         }
     }
     pub fn _eval(self: *VM) anyerror!void {
@@ -2285,20 +2362,21 @@ pub const VM = struct {
                 },
                 .pair => {
                     const pair = (currentFrame.expr).cast(.pair);
-                    if (pair.fst.getId() == .atom) {
-                        if (std.mem.eql(u8, "__retrieve", pair.fst.cast(.atom).name)) {
-                            const level = pair.snd.cast(.pair).fst.getIntValue();
-                            const num = pair.snd.cast(.pair).snd.cast(.pair).fst.getIntValue();
 
-                            if (getEnvByPos(self.env, level, num)) |y| {
-                                try self.returnStack.push(y);
-                                continue :interp;
-                            } else {
-                                std.debug.print("aaah wrong atom pos: {d}{d}\n", .{level, num});
-                                return error.UnknownName;
-                            }
-                            continue :interp;
-                        } else if (std.mem.eql(u8, "lambda", pair.fst.cast(.atom).name)) {
+                    if (pair.fst.getId() == .primitive) {
+                        // this can happen only after optimizer has run.
+                        // so params should be already evaluated..
+                        var xs = pair.snd;
+                        const n = pair.snd.len();
+                        while (xs.getId() == .pair) {
+                            try self.returnStack.push(xs.cast(.pair).fst);
+                            xs = xs.cast(.pair).snd;
+                        }
+                        try self.newIntNumber(n);
+                        try pair.fst.cast(.primitive).body(self);
+                        continue :interp;
+                    } else if (pair.fst.getId() == .atom) {
+                        if (std.mem.eql(u8, "lambda", pair.fst.cast(.atom).name)) {
                             try self.returnStack.push(pair.snd);
                             try _lambda(self);
                             continue :interp;
@@ -2376,7 +2454,7 @@ pub const VM = struct {
                     const f = pair.fst; // f
                     try self.returnStack.push(args);
                     // here first eval f and check if it is a macro, if not proceed to eval args 
-                    try self.pushStackFrame(self.getBuiltin("__ap0"), self.env, n, .{.isReturn = true});
+                    try self.pushStackFrame(self.builtins.__ap0, self.env, n, .{.isReturn = true});
                     try self.pushStackFrame(f, self.env, n, .{});
 
                     // try self.pushStackFrame(self.getBuiltin("ap"), self.env, n, .{.isReturn = true});

@@ -322,7 +322,7 @@
     ; ((lambda xs xs) 1 2 3 4 5)
 
         ; (define (add1 a) (+ a 1))
-         (define (myadd n r) (begin )
+         (define (myadd n r)
            (if (zero? n)
               r
              (myadd (- n 1) (+ r 1))
@@ -379,12 +379,12 @@
 ; (cond [else 1] )
 ; (define (add a b) (+ a b)) (add 2 3)
 ; (cond [(zero? 0) 1] [else 5])
-; (define (factorial n)
-;      (if (zero? n)
-;         1
-;        (* n (factorial (- n 1)))
-;      )
-;    )
+ (define (factorial n)
+      (if (zero? n)
+         1
+        (* n (factorial (- n 1)))
+      )
+    )
 ;  (factorial 5)
 ; (define (mysumm n)
 ;      (cond

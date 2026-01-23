@@ -137,6 +137,7 @@ pub const NodePtr = struct {
     }
     pub fn tryGetIntValue(self: *const NodePtr) anyerror!i32 {
         if (self.getId() != .intNumber) {
+            std.debug.print("is not int: {d}", .{self.getId()});
             return error.IllegalArgument;
         }
         return @bitCast(@as(u32, @truncate(self.ptr & IntMask)));
@@ -168,7 +169,9 @@ pub const NodePtr = struct {
 
     pub fn tryCast(self: *const NodePtr, comptime id: Id) anyerror!*id.Type() {
         if (self.getId() != id) {
-            return error.IllegalArgument;
+            std.debug.print("{} is not  {}\n", .{self.getId(), id});
+            @panic("where?");
+            // return error.IllegalArgument;
         }
         return @alignCast(@fieldParentPtr("base", self.raw()));
     }
@@ -357,6 +360,7 @@ pub const Node = struct {
         base: Node = .{},
         args: NodePtr,
         body: NodePtr,
+        optimized: ?NodePtr = null,
         env: NodePtr,
         isMacro: bool = false
     };
@@ -549,6 +553,7 @@ pub fn hasFloats(vm: *VM, n: i32) bool {
 
 pub fn __set(vm: *VM) anyerror!void {
     _ = try vm.returnStack.pop();
+    vm.printReturnStack();
     const value = try vm.returnStack.pop();
     const name = (try (try vm.returnStack.pop()).tryCast(.atom)).name;
     if (getEnvRef(vm.env, name)) |ref| {
@@ -659,11 +664,76 @@ pub fn _define(vm: *VM) anyerror!void {
         const proc = try vm.returnStack.head();
         try vm.appendToLastEnv();
         proc.cast(.procedure).env = vm.env;
+        doLexicalScoping(vm, proc.cast(.procedure));
         try vm.returnStack.push(_void);
     } else {
         std.debug.print("can't define not atom, got: {}\n", .{args.cast(.pair).fst.getId()});
     }
 }
+
+pub fn doLexicalScoping(vm: *VM, proc: *Node.Procedure) void {
+    proc.optimized = traverseLambda(vm, proc.body, proc.args, proc.env) catch { @panic("something went wrong"); };
+    proc.optimized.?.debugprint("optimized");
+    vm.protectStack.clear();
+}
+pub fn getArgPos(args: NodePtr, name: []const u8) ?struct {i32, i32} {
+    var i:i32 = 0;
+    var xs = args;
+    while (xs.getId() == .pair) {
+        const p = xs.cast(.pair);
+        if (std.mem.eql(u8, name, p.fst.cast(.atom).name)) {
+            return .{0, i};
+        }
+        i += 1;
+        xs = p.snd;
+    }
+    
+    return null;
+}
+
+pub fn traverseLambda(vm: *VM, node: NodePtr, args: NodePtr, env: NodePtr) anyerror!NodePtr {
+    const id = node.getId();
+    switch (id) {
+        .pair => {
+            const p = node.cast(.pair);
+            const h = try traverseLambda(vm, p.fst, args, env);
+            const t = try traverseLambda(vm, p.snd, args, env);
+            try vm.returnStack.push(t);
+            try vm.returnStack.push(h);
+            try vm.newPair();
+            const p1 = try vm.returnStack.pop(); 
+            vm.protect(p1);
+            return p1;
+        },
+        .atom => {
+            const atom = node.cast(.atom);
+            var coords = getArgPos(args, atom.name);
+            if (coords == null) {
+                coords = getEnvPos(env, atom.name);
+                if (coords) |*c| {c.@"0" += 1; }
+            }
+            if (coords) |c| {
+                try vm.newList();
+                try vm.newIntNumber(c.@"1");
+                try vm.appendToList();
+                try vm.newIntNumber(c.@"0");
+                try vm.appendToList();
+                try vm.newAtom("__retrieve");
+                try vm.appendToList();
+                const res = try vm.returnStack.pop();
+                vm.protect(res);
+                return res;
+            } else {
+                return node;
+            }
+        },
+        else => {
+            return node;
+        }
+    }
+}
+
+
 pub fn _define1(vm: *VM) anyerror!void {
     _ = (try vm.returnStack.pop()).getIntValue();
     try vm.appendToLastEnv();
@@ -684,6 +754,7 @@ pub fn _lambda(vm: *VM) anyerror!void {
     try vm.newProc(false);
     const proc = try vm.returnStack.head();
     proc.cast(.procedure).env = vm.env;
+    doLexicalScoping(vm, proc.cast(.procedure));
 }
 
 pub fn __sub(vm: *VM) anyerror!void {
@@ -1489,6 +1560,7 @@ pub fn _namedlet1(vm: *VM) anyerror!void {
         // vm.printLastEnv();
         // vm.printReturnStack();
         proc.cast(.procedure).env = vm.env;
+        doLexicalScoping(vm, proc.cast(.procedure));
         // try vm.returnStack.push(proc);
         // try vm.pushStackFrame(vm.getBuiltin("__ap"), vm.env, 0, .{.isReturn = true});
 
@@ -1609,8 +1681,14 @@ pub fn __ap(vm: *VM) anyerror!void {
         try vm.newEnv();
         if (f.isMacro()) {
             try vm.pushStackFrame(vm.getBuiltin("__exec"), vm.env, 0, .{.isReturn = true});
+            try vm.pushStackFrame(p.body, vm.env, 0, .{});
+        } else {
+            if (p.optimized) |opt| {
+                try vm.pushStackFrame(opt, vm.env, 0, .{});
+            } else {
+                try vm.pushStackFrame(p.body, vm.env, 0, .{});
+            }
         }
-        try vm.pushStackFrame(p.body, vm.env, 0, .{});
     } else if (f.getId() == .currentCont) {
         try vm.restore(f.cast(.currentCont));
         for (0..@intCast(n)) |i| {
@@ -1645,6 +1723,28 @@ pub fn __if1(vm: *VM) anyerror!void {
     }
 }
 
+pub fn getEnvByPos(env: NodePtr, _level: i32, _pos: i32) ?NodePtr {
+    var level = _level;
+    var current = env;
+    while (level >= 0 and current.getId() != .nil) {
+        var pos   = _pos;
+        var p = current.cast(.pair);
+        if (level == 0) { // FIXME: make it look a little better
+        const frame = p.fst.cast(.pair);
+        var data = frame.snd.cast(.pair).fst;
+        while (pos >= 0 and data.getId() != .nil) {
+            if (pos == 0) {
+                return data.cast(.pair).fst;
+            }
+            data = data.cast(.pair).snd;
+            pos -= 1;
+        }
+        }
+        level -= 1;
+        current = p.snd;
+    }
+    return null;
+}
 pub fn getEnv(env: NodePtr, name: []const u8) ?NodePtr {
     var current = env;
     while (current.getId() != .nil) {
@@ -1660,6 +1760,29 @@ pub fn getEnv(env: NodePtr, name: []const u8) ?NodePtr {
             names = names.cast(.pair).snd;
             data = data.cast(.pair).snd;
         }
+        current = p.snd;
+    }
+    return null;
+}
+pub fn getEnvPos(env: NodePtr, name: []const u8) ?struct {i32,i32} {
+    var level:i32 = 0;
+    var pos:i32 = 0;
+    var current = env;
+    while (current.getId() != .nil) {
+        var p = current.cast(.pair);
+        const frame = p.fst.cast(.pair);
+        var names = frame.fst;
+        var data = frame.snd.cast(.pair).fst;
+        while (names.getId() != .nil) {
+            const n = names.cast(.pair).fst.cast(.atom);
+            if (std.mem.eql(u8, n.name, name)) {
+                return .{level, pos};
+            }
+            names = names.cast(.pair).snd;
+            pos += 1;
+            data = data.cast(.pair).snd;
+        }
+        level += 1;
         current = p.snd;
     }
     return null;
@@ -1686,7 +1809,7 @@ pub fn getEnvRef(env: NodePtr, name: []const u8) ?*NodePtr {
 pub const MaxStack: usize = 1024;
 pub const MaxReturnStack: usize = 1024;
 pub const MaxProtectStack: usize = 1024;
-pub const InitialGCThreshold: usize = 8;
+pub const InitialGCThreshold: usize = 8; // 8?
 
 pub const StackFrame = struct {
     expr: NodePtr,
@@ -2026,6 +2149,7 @@ pub const VM = struct {
                 const p = node.cast(.procedure);
                 mark(p.args);
                 mark(p.body);
+                if (p.optimized) |o| { mark(o); }
             },
             .vector => {
                 const l = node.cast(.vector);
@@ -2139,6 +2263,7 @@ pub const VM = struct {
             self.env = currentFrame.env;
             self.clearProtected();
             self.protect(currentFrame.expr);
+            self.protect(currentFrame.env);
             if (currentFrame.flags.isReturn) {
                 try self.newIntNumber(currentFrame.numargs);
                 try currentFrame.expr.cast(.primitive).body(self);
@@ -2161,7 +2286,19 @@ pub const VM = struct {
                 .pair => {
                     const pair = (currentFrame.expr).cast(.pair);
                     if (pair.fst.getId() == .atom) {
-                        if (std.mem.eql(u8, "lambda", pair.fst.cast(.atom).name)) {
+                        if (std.mem.eql(u8, "__retrieve", pair.fst.cast(.atom).name)) {
+                            const level = pair.snd.cast(.pair).fst.getIntValue();
+                            const num = pair.snd.cast(.pair).snd.cast(.pair).fst.getIntValue();
+
+                            if (getEnvByPos(self.env, level, num)) |y| {
+                                try self.returnStack.push(y);
+                                continue :interp;
+                            } else {
+                                std.debug.print("aaah wrong atom pos: {d}{d}\n", .{level, num});
+                                return error.UnknownName;
+                            }
+                            continue :interp;
+                        } else if (std.mem.eql(u8, "lambda", pair.fst.cast(.atom).name)) {
                             try self.returnStack.push(pair.snd);
                             try _lambda(self);
                             continue :interp;
@@ -2415,7 +2552,7 @@ test "basic interpereter test" {
     var vm = try testExpr("(+ 1 2 3 4 5)");
     defer vm.destroy();
 
-    try std.testing.expectEqual(Node.Id.intNumber, (try vm.returnStack.head()).id);
+    try std.testing.expectEqual(NodePtr.Id.intNumber, (try vm.returnStack.head()).getId());
     try std.testing.expectEqual(1, vm.returnStack.size);
     try std.testing.expectEqual(15, (try vm.returnStack.head()).getIntValue());
 }

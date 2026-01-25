@@ -71,5 +71,16 @@ pub fn Stack(comptime T: type) type {
         pub fn clear(self: *Self) void {
             self.size = 0;
         }
+        pub fn reverseInPlace(self: *Self, n: usize) !void {
+            if (self.size < n) {
+                return error.StackUnderflow;
+            }
+            var tmp: T = undefined; 
+            for (0..(n/2)) |i| {
+                tmp = self.items[self.size - 1 - i];
+                self.items[self.size - 1 - i] = self.items[self.size - n + i];
+                self.items[self.size - n + i] = tmp;
+            }
+        }
     };
 }

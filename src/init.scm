@@ -13,10 +13,18 @@
 ;; Optimizations
 ;; * Lexical addressing? (De-Brujin inexes)
 ;; * Tagged pointers
+;; * Flat closures?
+;; * Hash consing?
 
 ;; GC
 ;; An Efﬁcient Non-Moving Garbage Collector for Functional Languages Katsuhiro Ueno Atsushi Ohori Toshiaki Otomo 
-;; HAMT
+
+;; Some HAMT implemenations:
+;; - https://github.com/SimonLSchlee/hamt (zig)
+;; - https://github.com/paoda/hamt (zig)
+;; - https://github.com/mkirchner/hamt (c)
+;; also clojure and scala have hamt dictionaries
+;; https://blog.higher-order.net/2009/09/08/understanding-clojures-persistenthashmap-deftwice.html
 
 (define (caar x) (car (car x)))
 (define (cadr x) (car (cdr x)))
@@ -49,6 +57,7 @@
 (define (cddddr x) (cdr (cdr (cdr (cdr x)))))
 
 (define (first x) (car x))
+(define (second x) (car (cdr x)))
 (define (head x) (car x))
 (define (tail x) (cdr x))
 (define (rest x) (cdr x))
@@ -115,7 +124,18 @@
    (flatten (map f lst)))
 
 (define (add1 x) (+ 1 x))
+(define (sub1 x) (- x 1))
 (define list (lambda x x))
+
+
+
+(define (pos x xs) 
+    (define (pos-rec n x xs) 
+      (cond 
+        [(empty? xs) -1]
+        [(equal? x (head xs)) n]
+        [else (pos-rec (+ n 1) x (tail xs))]))
+    (pos-rec 0 x xs))
 ;;; -------------------------------------------
 (define read #f) ;; TODO: actually add read
 
@@ -155,6 +175,36 @@
             [else x]))
     (list 'quote  (qq-iter xs)))
 
+;;     (let ([id val-expr] ...) body ...+)
+;; (let proc-id ([id init-expr] ...) body ...+)
+(define-macro (let bindings . body)
+  (if (symbol? bindings)
+      `(begin (define ,bindings (lambda ,(map first (head body)) ,@(tail body)))
+        (,bindings ,@(map second (head body))))
+      `((lambda ,(map first bindings) ,@body)
+        ,@(map second bindings)) ))
+
+;; TODO: let*, letrec
+
+;; (def-scheme-macro let* (bindings &rest body)
+;;   (if (null bindings)
+;;               '(begin .,body)
+;;               '(let (,(first bindings))
+;;          (let* ,(rest bindings) . ,body))))
+
+;; (def-scheme-macro letrec (bindings &rest body)
+;;  '(let ,(mapcar #'(lambda (v) (list (first v) nil)) bindings)
+;;     ,@(mapcar #'(lambda (v) '(set! . ,v)) bindings)
+;;    .,body))
+
+;; (expand-macro '(let ((r 1)) r))
+;; (let x ((a 1)) a)
+
+;; (let fac ([n 10])
+;;         fac
+;;         (if (zero? n)
+;;             1
+;;             (* n (fac (sub1 n)))))
 
 (define gensym-id 0)
 
@@ -163,6 +213,106 @@
     (begin 
       (set! gensym-id (+ 1 i))
       (string->atom (string-append "gensym-" (number->string i))))))
+;; ;;; --------------------------------------------------
+;;
+;; ;;     (match case-expr (pattern body-expr) ...)
+;; ;;
+;; ;;  
+;; ;; pattern	 	=	 	name
+;; ;;  	 	|	 	literal-constant
+;; ;;  	 	|	 	(cons pattern pattern)
+;; ;;  	 	|	 	(list pattern ...)
+;; ;;  	 	|	 	(name pattern ...)
+;; ;;  	 	|	 	(? name)
+;;
+(define (matches-internal? expr pattern bindings)
+  ;; (displaynl pattern)
+  (cond 
+    ;; [(null? pattern) (list #t bindings)]
+    [(and (or (number? pattern) (null? pattern) (string? pattern) (boolean? pattern)) (equal? pattern expr)) 
+         (list #t bindings)]
+    [(and (pair? pattern) (equal? 'quote (head pattern)) (equal? (head (tail pattern)) expr)) (list #t bindings)]
+    [(and (pair? pattern) (equal? 'cons (head pattern)) (pair? expr))
+        (let ((res (matches-internal? (head expr) (head (tail pattern)) bindings )))
+          (if (head res) (matches-internal? (tail expr) (head (tail (tail pattern))) (head (tail res)) ) (list #f .()) ))]
+    [(and (pair? pattern) (equal? '? (head pattern))) 
+      (if ((eval (head (tail pattern))) expr) (list #t bindings)   (list #f .()))]
+    [(symbol? pattern) (list #t (cons (list pattern expr) bindings))]
+    [else (list #f .())]))
+
+(define (matches? expr _p) ;;  (pattern body-expr)
+  (let ((pattern (head _p))
+        (body-expr (head (tail _p))))
+  (let ((res (matches-internal? expr pattern '())))
+    (if (head res) (begin (addToEnv (head (tail res))) (list #t (eval body-expr))) (list #f .()) ))))
+  
+
+(define-macro (match case-expr . patterns) 
+    (define (gen-match-rec expr patterns)
+      (cond 
+        [(null? patterns) `(error "no matching clause")]
+        [else `(let ((res (matches? ,expr ,(list 'quote (head patterns))))) (if (head res) (head (tail res)) ,(gen-match-rec expr (tail patterns)))) ]))
+        ;; [else (cons (gen-match expr (head patterns)) (gen-match-rec expr (tail patterns)))]))
+    (if (null? patterns) (error "patterns are empty")
+      (gen-match-rec case-expr patterns)))
+;;
+;; (match '(1 2)
+;;     ['four  1]
+;;     ["four" 2]
+;;     [#t  3]
+;;     [(cons a (cons b '())) (+ a b)]
+;;     [(cons 1 (cons 2 '())) 4]
+;;     [4      "hello world"])
+;;
+(define (last-item l)
+    (match l
+      [(cons lst '()) lst]
+      [(cons fst rst) (last-item rst)]))
+;;; --------------------------------------------------
+(define (expand-macro expr)
+    (define hasExpanded #f)
+    (define (em-iter x)
+        (cond 
+            [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
+            [(pair? x) (map em-iter x)]
+            [else x]))
+    (list (em-iter expr) hasExpanded))
+    ;; (list (list 'quote (em-iter expr)) hasExpanded))
+
+(define (expand-macro-rec expr)
+  (let ((res (expand-macro expr)))
+    (if (head (tail res)) (expand-macro-rec  (head res)) (head res))))
+;; (define (expand-macro-rec expr)
+;;   (let ((res (expand-macro expr)))
+;;     (if (head (tail res)) (expand-macro-rec (head (tail (head res)))) (head res))))
+;; (expand-macro (body mylambda))
+
+;; right, only now we also need to track let/def for args....
+;; what about nested lambdas?
+(define (do-lexical-scoping proc)
+    (define expanded (expand-macro-rec (body proc)))
+    (define args (args proc))
+    (define (increments-level? x) 
+      (or (equal? x 'define) (equal? x 'let)))
+    (define (do-symbol level x)
+      (let ((arg-pos (pos x args))
+            (env-ref (get-env-ref x)))
+        (cond 
+          [(not (eq? -1 arg-pos)) (list __retrieveArg level arg-pos)]
+          [(not (eq?  0 env-ref)) (list __retrieve env-ref)]
+          [else x])
+      ))
+    (define (iter level x)
+        (cond 
+            ;; [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
+            [(symbol? x) (do-symbol level x)]
+            [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
+            [(pair? x) (map (lambda (y) (iter level y)) x)]
+            [else x]))
+    (iter 1 expanded))
+
+(define (optimize proc) 
+  (set-body proc (do-lexical-scoping proc)))
 
 (define-macro (foo expr)
   (case (car expr)
@@ -180,14 +330,36 @@
     `(let ((,tmp ,expr))
        (if ,tmp
            (begin
-             ,@body) (begin)))))
+             ,@body) ))))
 
 (define-macro (aif test true false)
   `(let ((it ,test))
      (if it
          ,true
          ,false)))
+;;; --------------------------------------------------
+( define test1
+    (lambda (x) 
+      (let ((y 3)) x)))
 
+;;; what to do here?
+( define test2
+    (lambda (x) 
+      (let ((x 3)) x)))
+
+( define test3
+    (lambda (x) 
+      (let ((x 3)) (+ x z))))
+
+( define test4
+    (lambda (x) 
+      (let ((x 3)) (+ x 1))
+      x))
+
+;; also nested lambdas...
+
+(define mylambda 
+  (lambda (x) (+ 1 1) (aif (zero? x) (add1 x) (aif (zero? x) 1 3)) ))
 ;; (let ((alist '((a . 10) (b . 20) (c . 30))))
 ;;   (aif (assoc 'a alist)
 ;;        (begin

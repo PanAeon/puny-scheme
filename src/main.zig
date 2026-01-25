@@ -1518,129 +1518,6 @@ pub fn __macrofoobar(vm: *VM)anyerror!void {
     _ = &vm;
 }
 
-// (let ([id val-expr] ...) body ...+)
-// (let proc-id ([id init-expr] ...) body ...+)
-pub fn _let(vm: *VM) anyerror!void {
-    const _n = try vm.returnStack.pop();
-    const n = _n.getIntValue();
-    try assertArityGreaterOrEq(2, n);
-    const a = try vm.returnStack.pop();
-    vm.protect(a);
-    if (a.getId() == .atom) {
-        // named let...
-        try assertArityGreaterOrEq(3, n);
-        const params = try vm.returnStack.pop();
-        vm.protect(params);
-
-        try vm.returnStack.push(a);
-
-        var x = params;
-        while (x.getId() != .nil) {
-            try vm.returnStack.push(try (try x.tryHead()).tryHead()); // TODO: must check that id is unique
-            x = x.tail();
-        }
-        try vm.pushStackFrame(vm.getBuiltin("_namedlet1"), vm.env, params.len(), .{ .isReturn = true });
-        x = params;
-        while (x.getId() != .nil) {
-            vm.protect(x.head().tail().head());
-            x = x.tail();
-        }
-        x = params;
-        while (x.getId() != .nil) {
-            const b = try vm.protectStack.pop();
-            try vm.pushStackFrame(b, vm.env, 0, .{});
-            x = x.tail();
-        }
-    } else if (a.getId() == .pair) {
-        var x = a;
-        while (x.getId() != .nil) {
-            try vm.returnStack.push(try (try x.tryHead()).tryHead()); // TODO: must check that id is unique
-            x = x.tail();
-        }
-        try vm.pushStackFrame(vm.getBuiltin("_let1"), vm.env, a.len(), .{ .isReturn = true });
-        x = a;
-        while (x.getId() != .nil) {
-            vm.protect(x.head().tail().head());
-            x = x.tail();
-        }
-        x = a;
-        while (x.getId() != .nil) {
-            const b = try vm.protectStack.pop();
-            try vm.pushStackFrame(b, vm.env, 0, .{});
-            x = x.tail();
-        }
-        // vm.printStack();
-        // vm.printReturnStack();
-
-    } else if (a.getId() == .nil) {
-        try vm.pushStackFrame(vm.getBuiltin("_let1"), vm.env, 0, .{ .isReturn = true });
-    } else {
-        return error.IllegalArgument;
-    }
-}
-pub fn _let1(vm: *VM) anyerror!void {
-    const _n = try vm.returnStack.pop();
-    const n = _n.getIntValue();
-
-    try vm.newList();
-    for (0..@intCast(n)) |_| {
-        try vm.appendToListRev();
-    }
-    const data = try vm.returnStack.pop();
-    vm.protect(data);
-    try vm.newList();
-    for (0..@intCast(n)) |_| {
-        try vm.appendToListRev();
-    }
-    try vm.returnStack.push(data);
-    try vm.newEnv();
-    const body = try vm.returnStack.pop();
-    try vm.pushStackFrame(body, vm.env, 0, .{});
-}
-pub fn _namedlet1(vm: *VM) anyerror!void {
-    // vm.printLastEnv();
-    const _n = try vm.returnStack.pop();
-    const n = _n.getIntValue();
-
-    try vm.newList();
-    for (0..@intCast(n)) |_| {
-        try vm.appendToListRev();
-    }
-
-    const data = try vm.returnStack.pop();
-    vm.protect(data);
-    try vm.newList();
-    for (0..@intCast(n)) |_| {
-        try vm.appendToListRev();
-    }
-    const args = try vm.returnStack.head();
-    try vm.returnStack.push(data);
-    try vm.newEnv();
-    const name = try vm.returnStack.pop();
-    const body = try vm.returnStack.pop();
-
-    try vm.returnStack.push(name);
-
-    try vm.returnStack.push(vm.env);
-    try vm.newList();
-    try vm.returnStack.push(body);
-    try vm.appendToList();
-    try vm.newAtom("begin");
-    try vm.appendToList();
-    try vm.returnStack.push(args);
-    try vm.newProc(false);
-    const proc = try vm.returnStack.head();
-    // proc.debugprint("proc?");
-    // vm.printReturnStack();
-    try vm.appendToLastEnv();
-    // vm.printLastEnv();
-    // vm.printReturnStack();
-    proc.cast(.procedure).env = vm.env;
-    // try vm.returnStack.push(proc);
-    // try vm.pushStackFrame(vm.getBuiltin("__ap"), vm.env, 0, .{.isReturn = true});
-
-    try vm.pushStackFrame(proc.cast(.procedure).body, vm.env, 0, .{});
-}
 
 pub fn __error(vm: *VM) anyerror!void {
     const n = (try vm.returnStack.pop()).getIntValue();
@@ -1935,7 +1812,7 @@ pub const VM = struct {
     builtins: Builtins = .{},
     stats: Stats = .{},
 
-    pub const Builtins = struct {
+    pub const Builtins = struct { // TODO: make builtins static
         __retrieve: NodePtr = _void,
         __retrieveArg: NodePtr = _void,
         __ap: NodePtr = _void,

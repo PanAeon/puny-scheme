@@ -107,6 +107,26 @@ const check = b.step("check", "Check if foo compiles");
 check.dependOn(&exe_check.step);
 
 
+    // const exe_options = b.addOptions();
+    // exe.root_module.addOptions("build_options", exe_options);
+    // exe_options.addOption([]const u8, "content_dir", "content/");
+    
+    const install_content_step = b.addInstallDirectory(.{
+        .source_dir = b.path("src/scheme"),
+        .install_dir = .{ .custom = "" },
+        .install_subdir = b.pathJoin(&.{ "bin", "scheme" }),
+    });
+
+    // const exe_options = b.addOptions();
+    // exe.root_module.addOptions("build_options", exe_options);
+    // exe_options.addOption([]const u8, "content_dir", "content/");
+    // const install_content_step = b.addInstallFile(b.path("src/init.scm"), "bin/init.scm");
+    //     .install_dir = .{ .custom = "" },
+    //     .install_subdir = b.pathJoin(&.{ "bin", "content" }),
+    // });
+    exe.step.dependOn(&install_content_step.step);
+
+
     // This declares intent for the executable to be installed into the
     // install prefix when running `zig build` (i.e. when executing the default
     // step). By default the install prefix is `zig-out/` but can be overridden

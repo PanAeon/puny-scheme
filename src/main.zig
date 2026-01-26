@@ -156,6 +156,8 @@ pub const NodePtr = struct {
     pub fn tryCast(self: *const NodePtr, comptime id: Id) anyerror!*id.Type() {
         if (self.getId() != id) {
             std.debug.print("{} is not  {}\n", .{ self.getId(), id });
+            self.debugprint("<actual value>");
+            // @panic("gotcha!");
             return error.IllegalArgument;
         }
         return @alignCast(@fieldParentPtr("base", self.raw()));
@@ -250,9 +252,9 @@ pub const NodePtr = struct {
             .primitive => {
                 const p = n.cast(.primitive);
                 if (p.isMacro) {
-                    std.debug.print("<builtin macro> {s} ", .{p.name});
+                    std.debug.print("<macro {s}> ", .{p.name});
                 } else {
-                    std.debug.print("<builtin> {s} ", .{p.name});
+                    std.debug.print("<{s}> ", .{p.name});
                 }
             },
             .vector => {
@@ -361,7 +363,8 @@ pub const Node = struct {
         body: *const fn (*VM) anyerror!void, 
         name: []const u8, 
         dontEvalArgs: bool = false,
-        isMacro: bool = false 
+        isMacro: bool = false, 
+        expandMacro: bool = false // hacky, but what to do?
     };
 
     pub const Procedure = struct { 
@@ -593,8 +596,8 @@ pub fn @"set!"(vm: *VM) anyerror!void {
     try vm.returnStack.push(name);
     try vm.pushStackFrame(vm.builtins.__set1, vm.env, 1, .{ .isReturn = true });
     try vm.pushStackFrame(expr, vm.env, 0, .{});
-    
 }
+
 pub fn __set1(vm: *VM) anyerror!void {
     _ = try vm.returnStack.pop();
     // vm.printReturnStack();
@@ -607,6 +610,32 @@ pub fn __set1(vm: *VM) anyerror!void {
     }
     try vm.returnStack.push(_void);
 }
+pub fn @"put!"(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(2, n);
+    const name = try vm.returnStack.pop();
+    const expr = try vm.returnStack.pop();
+    try vm.returnStack.push(name);
+    try vm.pushStackFrame(vm.builtins.__put1, vm.env, 1, .{ .isReturn = true });
+    try vm.pushStackFrame(expr, vm.env, 0, .{});
+}
+
+pub fn __put1(vm: *VM) anyerror!void {
+    _ = try vm.returnStack.pop();
+    // vm.printReturnStack();
+    const value = try vm.returnStack.pop();
+    const name = try vm.returnStack.pop();
+    try vm.returnStack.push(name);
+    try vm.returnStack.push(value);
+    try vm.appendToLastEnv();
+    // if (getEnvRef(vm.env, name)) |ref| {
+    //     ref.* = value;
+    // } else {
+    //     return error.AssignmentDisallowed;
+    // }
+    try vm.returnStack.push(_void);
+}
+
 pub fn apply(vm: *VM) anyerror!void {
     const n = (try vm.returnStack.pop()).getIntValue();
     try assertArityGreaterOrEq(2, n);
@@ -684,14 +713,21 @@ pub fn expand(vm: *VM) anyerror!void {
          return error.IllegalArgument;
     }
     if (getEnv(vm.env, f.cast(.atom).name)) |p| {
-        if (!(p.getId() == .procedure) ) {
+        if (p.getId() == .procedure) {
+            const m = p.cast(.procedure);
+            if (!m.isMacro) {
+               return error.IllegalArgument;
+            }
+            m.expandMacro = true;
+        } else if (p.getId() == .primitive) {
+            const m = p.cast(.primitive);
+            if (!m.isMacro) {
+               return error.IllegalArgument;
+            }
+            m.expandMacro = true;
+        } else {
             return error.IllegalArgument;
         }
-        const m = p.cast(.procedure);
-        if (!m.isMacro) {
-           return error.IllegalArgument;
-        }
-        m.expandMacro = true;
     } else {
          return error.IllegalArgument;
     }
@@ -769,24 +805,84 @@ pub fn @"define-macro"(vm: *VM) anyerror!void {
     try vm.returnStack.push(_void);
 }
 
+pub fn __define_macro(vm: *VM) anyerror!void {
+    const numArgs = (try vm.returnStack.pop()).getIntValue();
+    try assertArityGreaterOrEq(2, numArgs);
+    const arg0 = try vm.returnStack.pop();
+    vm.protect(arg0);
+
+    if (arg0.getId() == .atom) {
+       try assertArityEq(2, numArgs);
+       const expr = try vm.returnStack.pop();
+       vm.protect(expr);
+
+        try vm.newList();
+        try vm.newAtom("put!");
+        try vm.appendToList();
+        try vm.returnStack.push(arg0);
+        try vm.appendToList();
+        try vm.returnStack.push(expr);
+        try vm.appendToList();
+        try vm.reverseList();
+    } else if (arg0.getId() == .pair) {
+
+        const name = arg0.head();
+        const params = arg0.tail();
+        for (1..@intCast(numArgs)) |_| {
+            vm.protect(try vm.returnStack.pop()); // pop body expr
+        }
+        try vm.protectStack.reverseInPlace(@intCast(numArgs - 1));
+        try vm.newList();
+        try vm.newAtom("put!");
+        try vm.appendToList();
+        try vm.returnStack.push(name);
+        try vm.appendToList();
+
+            try vm.newList(); // our lambda
+            try vm.newAtom("lambda");
+            try vm.appendToList();
+            try vm.returnStack.push(params);
+            try vm.appendToList();
+
+            for (1..@intCast(numArgs)) |_| {
+                try vm.returnStack.push(try vm.protectStack.pop());
+                try vm.appendToList();
+            }
+            try vm.reverseList();
+
+        try vm.appendToList();
+        try vm.reverseList();
+        // (try vm.returnStack.head()).debugprint("**result**");
+
+    } else {
+        std.debug.print("can't define not atom, got: {}\n", .{arg0.getId()});
+        return error.IllegalArgument;
+    }
+
+
+}
+
 pub fn _define(vm: *VM) anyerror!void {
-    const args = try vm.returnStack.pop();
-    vm.protect(args);
-    const argsLength = args.len();
-    if (argsLength < 2) {
+    const numArgs = (try vm.returnStack.pop()).getIntValue();
+    _ = &numArgs;
+    vm.printReturnStack();
+    const arg0 = try vm.returnStack.pop();
+    vm.protect(arg0);
+    if (numArgs < 2) {
         return error.IllegalDefine;
     }
-    if (args.cast(.pair).fst.getId() == .atom) {
-        if (argsLength != 2) {
+    if (arg0.getId() == .atom) {
+        if (numArgs != 2) {
             return error.MultipleExprsAfterId;
         }
-        try vm.returnStack.push(args.cast(.pair).fst);
+        const arg1 = try vm.returnStack.pop();
+        try vm.returnStack.push(arg0);
         try vm.pushStackFrame(vm.getBuiltin("_define1"), vm.env, 2, .{ .isReturn = true });
-        try vm.pushStackFrame(args.cast(.pair).snd.cast(.pair).fst, vm.env, 0, .{});
+        try vm.pushStackFrame(arg1, vm.env, 0, .{});
         return;
-    } else if (args.cast(.pair).fst.getId() == .pair) {
-        const len = args.cast(.pair).fst.len();
-        const xs = args.cast(.pair).fst.cast(.pair);
+    } else if (arg0.getId() == .pair) {
+        const len = arg0.len();
+        const xs = arg0.cast(.pair);
         if (len == 0) {
             @panic("define requires at least function name");
         }
@@ -795,9 +891,17 @@ pub fn _define(vm: *VM) anyerror!void {
             @panic("function name must be identifier");
         }
 
+        try vm.newList();
+        for (1..@intCast(numArgs)) |_| {
+            try vm.appendToListRev();
+        }
+        try vm.reverseList();
+        const args = try vm.returnStack.pop();
+        vm.protect(args);
+
         try vm.returnStack.push(name);
         try vm.returnStack.push(vm.env);
-        try vm.returnStack.push(args.tail());
+        try vm.returnStack.push(args);
         try vm.newAtom("begin");
         try vm.appendToList();
         try vm.returnStack.push(xs.snd);
@@ -807,10 +911,34 @@ pub fn _define(vm: *VM) anyerror!void {
         proc.cast(.procedure).env = vm.env;
         try vm.returnStack.push(_void);
     } else {
-        std.debug.print("can't define not atom, got: {}\n", .{args.cast(.pair).fst.getId()});
+        std.debug.print("can't define not atom, got: {}\n", .{arg0.getId()});
+        return error.IllegalArgument;
     }
 }
 
+pub fn _define1(vm: *VM) anyerror!void {
+    _ = (try vm.returnStack.pop()).getIntValue();
+    try vm.appendToLastEnv();
+    try vm.returnStack.push(_void);
+}
+// applies only to macros
+pub fn __callerEnv(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(0, n);
+    if (vm.returnStack.size == 0) {
+        try vm.returnStack.push(vm.topLevelEnv);
+    }
+    var i = vm.callStack.size;
+    while (i > 0) {
+        const frame = vm.callStack.items[i-1];
+        if (frame.expr.getId() == .primitive and frame.expr.equal(&vm.builtins.__exec)) {
+            try vm.returnStack.push(frame.env);
+            return;
+        }
+        i -= 1;
+    }
+    try vm.returnStack.push(vm.topLevelEnv);
+}
 pub fn __addToEnv(vm: *VM) anyerror!void {
     const n = (try vm.returnStack.pop()).getIntValue();
     try assertArityEq(1, n);
@@ -830,11 +958,6 @@ pub fn __addToEnv(vm: *VM) anyerror!void {
     try vm.returnStack.push(_void);
 }
 
-pub fn _define1(vm: *VM) anyerror!void {
-    _ = (try vm.returnStack.pop()).getIntValue();
-    try vm.appendToLastEnv();
-    try vm.returnStack.push(_void);
-}
 
 pub fn _lambda(vm: *VM) anyerror!void {
     const params = try vm.returnStack.pop();
@@ -1050,7 +1173,8 @@ pub fn @"macro?"(vm: *VM) anyerror!void {
     const x = try vm.returnStack.pop();
     if (x.getId() == .atom) {
         if (getEnv(vm.env, x.cast(.atom).name)) | value | {
-            if (value.getId() == .procedure and value.cast(.procedure).isMacro) {
+            if ((value.getId() == .procedure and value.cast(.procedure).isMacro) or 
+                (value.getId() == .primitive and value.cast(.primitive).isMacro)) {
                 try vm.newBool(true);
                 return;
             }
@@ -1252,6 +1376,13 @@ pub fn __eval(vm: *VM) anyerror!void {
     try assertArityEq(1, n);
     const a = try vm.returnStack.pop();
     try vm.pushStackFrame(a, vm.env, 0, .{});
+}
+pub fn __eval1(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(2, n);
+    const a = try vm.returnStack.pop();
+    const env = try vm.returnStack.pop();
+    try vm.pushStackFrame(a, env, 0, .{});
 }
 
 // pub fn _transform(vm: *VM) anyerror!void {
@@ -1562,6 +1693,7 @@ pub fn __retrieveArg(vm: *VM) anyerror!void {
     if (getEnvByPos(vm.env, level, num)) |y| {
         try vm.returnStack.push(y);
     } else {
+        vm.env.debugprint("<< env >>");
         std.debug.print("aaah wrong atom pos: {d} {d}\n", .{ level, num });
         return error.UnknownName;
     }
@@ -1607,7 +1739,16 @@ pub fn __ap(vm: *VM) anyerror!void {
             try vm.returnStack.push(arr.items[i]);
         }
         try vm.returnStack.push(_n);
-        try f.cast(.primitive).body(vm);
+        const prim = f.cast(.primitive);
+        try prim.body(vm);
+
+        if (prim.isMacro) {
+            if (prim.expandMacro) {
+                prim.expandMacro = false; // yeah, won't work on recursive macros..
+            } else {
+              try vm.pushStackFrame(vm.builtins.__exec, vm.env, 0, .{ .isReturn = true });
+            }
+        }
     } else if (f.getId() == .procedure) {
         // try self.returnStack.push(f);
         // std.debug.print("procedure>>\n", .{});
@@ -1775,12 +1916,14 @@ pub fn getEnvReverse(env: NodePtr, node: NodePtr) ?[]const u8 {
 pub fn getEnv(env: NodePtr, name: []const u8) ?NodePtr {
     var current = env;
     while (current.getId() != .nil) {
-        var p = current.cast(.pair);
-        const frame = p.fst.cast(.pair);
+        var p = current.tryCast(.pair) catch {env.debugprint("env broken :("); return null;};
+        const frame = p.fst.tryCast(.pair) catch {env.debugprint("env broken :("); return null;};
         var names = frame.fst;
-        var data = frame.snd.cast(.pair).fst;
+        const foo = frame.snd.tryCast(.pair) catch {env.debugprint("env broken :("); return null;};
+        var data = foo.fst;
         while (names.getId() != .nil) {
-            const n = names.cast(.pair).fst.cast(.atom);
+            const bar = names.tryCast(.pair) catch {env.debugprint("env broken :("); return null;};
+            const n = bar.fst.cast(.atom);
             if (std.mem.eql(u8, n.name, name)) {
                 return data.cast(.pair).fst;
             }
@@ -1813,7 +1956,7 @@ pub fn getEnvRef(env: NodePtr, name: []const u8) ?*NodePtr {
 pub const MaxStack: usize = 1024;
 pub const MaxReturnStack: usize = 1024;
 pub const MaxProtectStack: usize = 1024;
-pub const InitialGCThreshold: usize = 8192; // 8
+pub const InitialGCThreshold: usize = 28192; // 8
 
 pub const StackFrame = struct {
     expr: NodePtr,
@@ -1855,6 +1998,7 @@ pub const VM = struct {
         __if1: NodePtr = _void,
         __returnLast: NodePtr = _void,
         __set1: NodePtr = _void,
+        __put1: NodePtr = _void,
     };
 
     pub const Stats = struct {
@@ -2003,6 +2147,16 @@ pub const VM = struct {
         try self.returnStack.push(ptr);
     }
     pub fn newEnv(self: *VM) !void {
+        const names = (try self.returnStack.nth(1));
+        const values = (try self.returnStack.nth(0));
+        if (names.getId() != .pair and names.getId() != .nil) {
+            std.debug.print("newEnv broken", .{});
+            return error.IllegalArgument;
+        }
+        if (values.getId() != .pair and values.getId() != .nil) {
+            std.debug.print("newEnv values broken", .{});
+            return error.IllegalArgument;
+        }
         try self.newList();
         try self.appendToListRev(); // push data
         try self.appendToListRev(); // push names;
@@ -2012,6 +2166,18 @@ pub const VM = struct {
         self.env = try self.returnStack.pop();
     }
     pub fn appendToLastEnv(self: *VM) !void {
+        const name = (try self.returnStack.nth(1));
+        // const values = (try self.returnStack.nth(0));
+        if (name.getId() != .atom) {
+            std.debug.print("appendToLast  names broken", .{});
+            return error.IllegalArgument;
+        }
+        // if (values.getId() != .pair and values.getId() != .nil) {
+        //     std.debug.print("appendToLast values broken", .{});
+        //     return error.IllegalArgument;
+        // }
+        // (try self.returnStack.nth(1)).debugprint("names");
+        // (try self.returnStack.nth(0)).debugprint("values");
         const lastEnv = self.env.head(); // this is two lists ((names...)(data...))
         try self.returnStack.push(lastEnv.tail().head());
         try self.appendToListRev();
@@ -2113,6 +2279,7 @@ pub const VM = struct {
             .{ "newline", _newline },
             .{ "print", _print },
             .{ "eval", __eval },
+            .{ "eval1", __eval1 },
             .{ "__time1", __time1 },
             .{ "__exec", __exec },
             .{ "printLastEnv", __printLastEnv },
@@ -2124,19 +2291,25 @@ pub const VM = struct {
             .{ "get-env-ref", @"get-env-ref" },
             .{ "__case1", __case1 },
             .{ "addToEnv", __addToEnv },
+            .{ "callerEnv", __callerEnv },
+            .{ "__put1", __put1 },
         };
         const dontEval = [_]struct { []const u8, *const fn (*VM) anyerror!void }{
             .{ "if", __if },
             .{ "and", __and },
             .{ "or", __or },
             .{ "cond", __cond },
+
+            // .{ "define", _define },
             .{ "time", __time },
             .{ "case", __case },
             .{ "set!", @"set!" },
+            .{ "put!", @"put!" },
             .{ "define-macro", @"define-macro" },
         };
         const macros = [_]struct { []const u8, *const fn (*VM) anyerror!void }{
-            .{ "foobar", __macrofoobar },
+            .{ "macrofoobar", __macrofoobar },
+            .{ "define", __define_macro},
         };
         try self.newList();
         for (xs) |x| {
@@ -2175,6 +2348,7 @@ pub const VM = struct {
         self.builtins.__if1 = self.getBuiltin("__if1");
         self.builtins.__returnLast = self.getBuiltin("__returnLast");
         self.builtins.__set1 = self.getBuiltin("__set1");
+        self.builtins.__put1 = self.getBuiltin("__put1");
     }
 
     pub fn markAll(self: *VM) void {
@@ -2202,6 +2376,7 @@ pub const VM = struct {
                 const p = node.cast(.procedure);
                 mark(p.args);
                 mark(p.body);
+                mark(p.env);
                 if (p.optimized) |o| {
                     mark(o);
                 }
@@ -2320,6 +2495,8 @@ pub const VM = struct {
     }
     pub fn _eval(self: *VM) anyerror!void {
         errdefer {
+            // self.printReturnStack(); <-- not helpful
+            // self.printStack();
             self.returnStack.clear();
             self.callStack.clear();
             self.protectStack.clear();
@@ -2407,10 +2584,10 @@ pub const VM = struct {
                                 try self.pushStackFrame(pair.snd.head(), self.env, 0, .{});
                             }
                             continue :interp;
-                        } else if (std.mem.eql(u8, "define", pair.fst.cast(.atom).name)) {
-                            try self.returnStack.push(pair.snd);
-                            try _define(self);
-                            continue :interp;
+                        // } else if (std.mem.eql(u8, "define", pair.fst.cast(.atom).name)) {
+                        //     try self.returnStack.push(pair.snd);
+                        //     try _define(self);
+                        //     continue :interp;
                         } else if (std.mem.eql(u8, "call/cc", pair.fst.cast(.atom).name)) {
                             // TODO: check arity
                             try self.newCurrentCont();
@@ -2448,7 +2625,7 @@ pub const VM = struct {
     pub fn printStack(self: *VM) void {
         std.debug.print("stack: \n", .{});
         for (0..self.callStack.size) |i| {
-            Node.debugprint(self.callStack.items[i].expr, ">> ");
+            NodePtr.debugprint(&self.callStack.items[i].expr, ">> ");
         }
         std.debug.print("--- \n", .{});
     }
@@ -2604,12 +2781,14 @@ pub fn main() !void {
     buffer[len] = 0;
     try parser.parse(buffer[0..len :0]);
 
-    try vm.pushExprsToCallstack();
+    // try vm.pushExprsToCallstack();
 
     // std.debug.print("{*}", .{vm});
 
-    try vm._eval();
-    for (0..vm.returnStack.size) |_| {
+    // try vm._eval();
+    while (vm.returnStack.size > 0) {
+        try vm.pushStackFrame(try vm.returnStack.pop(), vm.topLevelEnv, 0, .{});
+        try vm._eval();
         const item = try vm.returnStack.pop();
         if (item.getId() != .void) {
             item.debugprint("");

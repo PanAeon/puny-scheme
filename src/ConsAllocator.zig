@@ -4,7 +4,8 @@ const Node = @import("main.zig").Node;
 // simple memory pool for cons cells
 const ConsAllocator = @This();
 
-const PageSize = 1_048_576; // 1 mb
+// const PageSize = 1_048_576; // 1 mb
+const PageSize = 8388608; // 8 mb
 // const NumNodes = PageSize / @sizeOf(Page);
 // so far taken from https://github.com/Vexu/toy-lang/blob/master/src/Gc.zig
 pub const Page = struct {

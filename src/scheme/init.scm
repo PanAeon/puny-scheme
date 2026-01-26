@@ -26,35 +26,37 @@
 ;; also clojure and scala have hamt dictionaries
 ;; https://blog.higher-order.net/2009/09/08/understanding-clojures-persistenthashmap-deftwice.html
 
-(define (caar x) (car (car x)))
-(define (cadr x) (car (cdr x)))
-(define (cdar x) (cdr (car x)))
-(define (cddr x) (cdr (cdr x)))
+;; (define (caar x) (car (car x)))
+;; (define (cadr x) (car (cdr x)))
+;; (define (cdar x) (cdr (car x)))
+;; (define (cddr x) (cdr (cdr x)))
+;;
+;; (define (caaar x) (car (car (car x))))
+;; (define (caadr x) (car (car (cdr x))))
+;; (define (cadar x) (car (cdr (car x))))
+;; (define (caddr x) (car (cdr (cdr x))))
+;; (define (cdaar x) (cdr (car (car x))))
+;; (define (cdadr x) (cdr (car (cdr x))))
+;; (define (cddar x) (cdr (cdr (car x))))
+;; (define (cdddr x) (cdr (cdr (cdr x))))
+;; (define (caaaar x) (car (car (car (car x)))))
+;; (define (caaadr x) (car (car (car (cdr x)))))
+;; (define (caadar x) (car (car (cdr (car x)))))
+;; (define (caaddr x) (car (car (cdr (cdr x)))))
+;; (define (cadaar x) (car (cdr (car (car x)))))
+;; (define (cadadr x) (car (cdr (car (cdr x)))))
+;; (define (caddar x) (car (cdr (cdr (car x)))))
+;; (define (cadddr x) (car (cdr (cdr (cdr x)))))
+;; (define (cdaaar x) (cdr (car (car (car x)))))
+;; (define (cdaadr x) (cdr (car (car (cdr x)))))
+;; (define (cdadar x) (cdr (car (cdr (car x)))))
+;; (define (cdaddr x) (cdr (car (cdr (cdr x)))))
+;; (define (cddaar x) (cdr (cdr (car (car x)))))
+;; (define (cddadr x) (cdr (cdr (car (cdr x)))))
+;; (define (cdddar x) (cdr (cdr (cdr (car x)))))
+;; (define (cddddr x) (cdr (cdr (cdr (cdr x)))))
 
-(define (caaar x) (car (car (car x))))
-(define (caadr x) (car (car (cdr x))))
-(define (cadar x) (car (cdr (car x))))
-(define (caddr x) (car (cdr (cdr x))))
-(define (cdaar x) (cdr (car (car x))))
-(define (cdadr x) (cdr (car (cdr x))))
-(define (cddar x) (cdr (cdr (car x))))
-(define (cdddr x) (cdr (cdr (cdr x))))
-(define (caaaar x) (car (car (car (car x)))))
-(define (caaadr x) (car (car (car (cdr x)))))
-(define (caadar x) (car (car (cdr (car x)))))
-(define (caaddr x) (car (car (cdr (cdr x)))))
-(define (cadaar x) (car (cdr (car (car x)))))
-(define (cadadr x) (car (cdr (car (cdr x)))))
-(define (caddar x) (car (cdr (cdr (car x)))))
-(define (cadddr x) (car (cdr (cdr (cdr x)))))
-(define (cdaaar x) (cdr (car (car (car x)))))
-(define (cdaadr x) (cdr (car (car (cdr x)))))
-(define (cdadar x) (cdr (car (cdr (car x)))))
-(define (cdaddr x) (cdr (car (cdr (cdr x)))))
-(define (cddaar x) (cdr (cdr (car (car x)))))
-(define (cddadr x) (cdr (cdr (car (cdr x)))))
-(define (cdddar x) (cdr (cdr (cdr (car x)))))
-(define (cddddr x) (cdr (cdr (cdr (cdr x)))))
+
 
 (define (first x) (car x))
 (define (second x) (car (cdr x)))
@@ -140,6 +142,15 @@
 ;;; -------------------------------------------
 (define read #f) ;; TODO: actually add read
 
+
+;;; yeah, simpler to add special form..
+(define-macro (def name . body)
+  (if (symbol? name)
+    (append (list 'put! name) body)
+
+    (list 'put! (head name) (flatten (list (list  'lambda) (list (tail  name)) body '())))
+             ))
+
 ;;; ------------- pattern matching ------------
 ;;; -------------------------------------------
 ;; (define-macro (foo expr)
@@ -161,29 +172,33 @@
 ;;             [else (list x)]))
 ;;     (list 'quote (iter xs)))
 (define (id x) x)
+;; almost working version
+;; (define-macro (quasiquote xs)
+;;     (define (qq-expand x)
+;;       (cond 
+;;             [(and (pair? x) (equal? 'unquote (head x)))  (list (eval (head (tail x))))]
+;;             [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval (head (tail x)))]
+;;             [else (list (qq-iter x))]))
+;;     (define (qq-iter x)
+;;         (cond 
+;;             [(and (pair? x) (equal? 'unquote (head x)))  ( eval (head (tail x)))]
+;;             [(and (pair? x) (equal? 'unquote-splicing (head x))) (error "invalid context within quasiquote")]
+;;             [(pair? x) (flatten (map qq-expand x))]
+;;             [else x]))
+;;     (list 'quote  (qq-iter xs)))
+;;
+
+;; and it's broken...
 (define-macro (quasiquote xs)
+    (define env (callerEnv))
     (define (qq-expand x)
       (cond 
-            [(and (pair? x) (equal? 'unquote (head x)))  (list (eval (head (tail x))))]
-            [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval (head (tail x)))]
+            [(and (pair? x) (equal? 'unquote (head x)))  (list (eval1 (head (tail x)) env))]
+            [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval1 (head (tail x)) env)]
             [else (list (qq-iter x))]))
     (define (qq-iter x)
         (cond 
-            [(and (pair? x) (equal? 'unquote (head x)))  ( eval (head (tail x)))]
-            [(and (pair? x) (equal? 'unquote-splicing (head x))) (error "invalid context within quasiquote")]
-            [(pair? x) (flatten (map qq-expand x))]
-            [else x]))
-    (list 'quote  (qq-iter xs)))
-;; return f that reconstructs list?
-(define-macro (quasiquote xs)
-    (define (qq-expand x)
-      (cond 
-            [(and (pair? x) (equal? 'unquote (head x)))  (list (eval (head (tail x))))]
-            [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval (head (tail x)))]
-            [else (list (qq-iter x))]))
-    (define (qq-iter x)
-        (cond 
-            [(and (pair? x) (equal? 'unquote (head x)))  ( eval (head (tail x)))]
+            [(and (pair? x) (equal? 'unquote (head x)))  ( eval1 (head (tail x)) env)]
             [(and (pair? x) (equal? 'unquote-splicing (head x))) (error "invalid context within quasiquote")]
             [(pair? x) (flatten (map qq-expand x))]
             [else x]))
@@ -191,17 +206,20 @@
 
 ;;     (let ([id val-expr] ...) body ...+)
 ;; (let proc-id ([id init-expr] ...) body ...+)
+
 ;; (define-macro (let bindings . body)
 ;;   (if (symbol? bindings)
 ;;       `(begin (define ,bindings (lambda ,(map first (head body)) ,@(tail body)))
 ;;         (,bindings ,@(map second (head body))))
 ;;       `((lambda ,(map first bindings) ,@body)
 ;;         ,@(map second bindings)) ))
-;;
-;; ok, so the problem is in bindings.... name... how?
+
 (define-macro (let bindings . body)
     (append   (list (flatten (list (list  'lambda) (list (map first bindings)) body (list ))))
             (map second bindings) ))
+
+
+
       ;; `((lambda ,(map first bindings) ,@body)
       ;;   ,@(map second bindings)) )
 ;; TODO: let*, letrec
@@ -345,7 +363,7 @@
       (cond 
         [(null? patterns) `(error "no matching clause")]
         [else `(let ((,_res (matches? ,expr ,(list 'quote (head patterns))))) 
-                 (if (head ,_res) (begin (displaynl ,_res) (addToEnv (second ,_res)) (,(third _res))) ,(gen-match-rec expr (tail patterns)))) ]))
+                 (if (head ,_res) (begin (addToEnv (second ,_res)) (eval (third ,_res))) ,(gen-match-rec expr (tail patterns)))) ]))
         ;; [else (cons (gen-match expr (head patterns)) (gen-match-rec expr (tail patterns)))]))
     (if (null? patterns) (error "patterns are empty")
       (gen-match-rec case-expr patterns)))
@@ -354,14 +372,14 @@
 ;;     ['four  1]
 ;;     ["four" 2]
 ;;     [#t  3]
-;;     [(cons a (cons b '())) (+ 3 b)]
+;;     [(cons a (cons b '())) (+ a b)]
 ;;     [(cons 1 (cons 2 '())) 4]
 ;;     [4      "hello world"])
-;; ;;
-(define (last-item l)
-    (match l
-      [(cons lst '()) lst]
-      [(cons fst rst) (last-item rst)]))
+;; ;; ;;
+;; (define (last-item l)
+;;     (match l
+;;       [(cons lst '()) lst]
+;;       [(cons fst rst) (last-item rst)]))
 ;;; --------------------------------------------------
 (define (expand-macro expr)
     (define hasExpanded #f)
@@ -380,12 +398,89 @@
 ;;   (let ((res (expand-macro expr)))
 ;;     (if (head (tail res)) (expand-macro-rec (head (tail (head res)))) (head res))))
 ;; (expand-macro (body mylambda))
+;; (arg1 arg2 ...) => ({current} {next})
+;;                    (((arg1 (1 1) (arg2 (1 2)) ...)) {next})
+;; then lookup-arg param-map name => (pos, level) => add level to pos...
+
+(define (lookup-arg param-map name lvl)
+  (if (null? param-map) '() 
+    (let ((maybeIdx (assoc name (head param-map) )))
+      (if (not maybeIdx) 
+         (lookup-arg (tail param-map) name (+ 1 lvl)) 
+         (list lvl (tail maybeIdx))  ))))
+
+(define sample-map '(((a 0) (b 1)) ((c 0))))
+
+(define (enumerate xs)
+  (define (enum-inner i xs)
+    (if (null? xs) '() 
+      (cons (list (head xs) i) (enum-inner (add1 i) (tail xs)))))
+  (enum-inner 0 xs))
+
+
+    (define (do-symbol pmap x)
+      (let ((arg-pos (lookup-arg pmap x 0))
+            (env-ref (get-env-ref x)))
+        (cond 
+          [(not (null? arg-pos)) 
+                (let ((lvl (head arg-pos))(pos (head (head (tail arg-pos))))) 
+                     (list __retrieveArg (+ 1 (* 2 lvl)) pos))]
+          [(not (eq?  0 env-ref)) (list __retrieve env-ref)]
+          [else x])
+      ))
+
+    (define (do-lambda param-list bs pmap)
+      (let ((pmap1 (cons (enumerate param-list) pmap))) 
+          (flatten (list (list  'lambda) (list param-list) (do-iter pmap1 bs) ))))
+        ;; (do-iter pmap1 bs)))
+      ;; `(lambda ,param-list ,@(do-iter pmap1 bs))))
+
+    (define (do-iter pmap x)
+        (cond 
+            [(symbol? x) (do-symbol pmap x)]
+            [(and (pair? x) (equal? 'lambda (head x))) (do-lambda (second x) (tail (tail x)) pmap)]
+            ;; [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (do-iter (+ 1 level) y)) x)]
+            [(pair? x) (map (lambda (y) (do-iter pmap y)) x)]
+            [else x]))
+
+(define (do-lexical-scoping proc)
+    (let ((expanded (expand-macro-rec (body proc)))
+          (param-map (list (enumerate (args proc)))))
+    (do-iter param-map expanded)))
+
+(define (foo1 x y) 
+    ((lambda (x) (+ x 1)) (+ y x)))
+
+
+
+;; (define (do-lexical-scoping proc)
+;;     (define expanded (expand-macro-rec (body proc)))
+;;     (define _args (args proc))
+;;     (define (increments-level? x) 
+;;       (or (equal? x 'define) (equal? x 'let)))
+;;     (define (do-symbol level x)
+;;       (let ((arg-pos (pos x _args))
+;;             (env-ref (get-env-ref x)))
+;;         (cond 
+;;           [(not (eq? -1 arg-pos)) (list __retrieveArg level arg-pos)]
+;;           [(not (eq?  0 env-ref)) (list __retrieve env-ref)]
+;;           [else x])
+;;       ))
+;;     (define (do-lambda param-list bs) `(lambda ,param-list ,@(iter 1 bs)))
+;;     (define (iter level x)
+;;         (cond 
+;;             [(symbol? x) (do-symbol level x)]
+;;             [(and (pair? x) (equal? 'lambda (head x))) (do-lambda (second x) (tail (tail x)))]
+;;             [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
+;;             [(pair? x) (map (lambda (y) (iter level y)) x)]
+;;             [else x]))
+;;     (iter 1 expanded))
 
 ;; (define (do-lexical-scoping proc)
 ;;     (define expanded (expand-macro-rec (body proc)))
 ;;     (define args (args proc))
 ;;     (define (increments-level? x) 
-;;       (or (equal? x 'define) (equal? x 'let)))
+;;       (or (equal? x 'define) ))
 ;;     (define (do-symbol level x)
 ;;       (let ((arg-pos (pos x args))
 ;;             (env-ref (get-env-ref x)))
@@ -395,35 +490,13 @@
 ;;           [else x])
 ;;       ))
 ;;     (define (iter level x)
-;;         (cond 
+;;         (match x 
 ;;             ;; [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
-;;             [(symbol? x) (do-symbol level x)]
-;;             [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
-;;             [(pair? x) (map (lambda (y) (iter level y)) x)]
-;;             [else x]))
+;;             [(? symbol?) (do-symbol level x)]
+;;             ;; [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
+;;             [(? pair?) (map (lambda (y) (iter level y)) x)]
+;;             [x x]))
 ;;     (iter 1 expanded))
-
-(define (do-lexical-scoping proc)
-    (define expanded (expand-macro-rec (body proc)))
-    (define args (args proc))
-    (define (increments-level? x) 
-      (or (equal? x 'define) ))
-    (define (do-symbol level x)
-      (let ((arg-pos (pos x args))
-            (env-ref (get-env-ref x)))
-        (cond 
-          [(not (eq? -1 arg-pos)) (list __retrieveArg level arg-pos)]
-          [(not (eq?  0 env-ref)) (list __retrieve env-ref)]
-          [else x])
-      ))
-    (define (iter level x)
-        (match x 
-            ;; [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
-            [(? symbol?) (do-symbol level x)]
-            ;; [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
-            [(? pair?) (map (lambda (y) (iter level y)) x)]
-            [x x]))
-    (iter 1 expanded))
 
 
 ;; (define (last-item l)
@@ -779,3 +852,4 @@
 ;;; (set! interpret
 ;;;     (lambda (exp)
 ;;;       (exec exp  primitive-environment)))))
+

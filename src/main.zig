@@ -71,7 +71,7 @@ pub const NodePtr = struct {
         return _p;
     }
 
-    pub fn init(p: *Node, tag: Tag) NodePtr {
+    pub fn init(p: *const Node, tag: Tag) NodePtr {
         var _p: NodePtr = .{ .ptr = @as(u64, @intFromPtr(p)) };
         _p.packTag(tag);
         return _p;
@@ -816,6 +816,7 @@ pub fn __addToEnv(vm: *VM) anyerror!void {
     try assertArityEq(1, n);
     // vm.printReturnStack();
     const xs = try vm.returnStack.pop(); // ((atom,value))
+    vm.protect(xs);
     var ys = xs;
     while (ys.getId() != .nil) {
         if (ys.head().head().getId() != .atom) {
@@ -1538,6 +1539,9 @@ pub fn __printLastEnv(vm: *VM) anyerror!void {
 pub fn __exec(vm: *VM) anyerror!void {
     _ = try vm.returnStack.pop();
     const expr = try vm.returnStack.pop();
+    // vm.env.debugprint("<<env>>");
+    // vm.printLastEnv();
+    // vm.printReturnStack();
     // expr.debugprint("expanded>>> ");
     try vm.pushStackFrame(expr, vm.env, 0, .{});
 }
@@ -1585,6 +1589,7 @@ pub fn __ap0(vm: *VM) anyerror!void {
     }
 }
 pub fn __ap(vm: *VM) anyerror!void {
+    // vm.printReturnStack();
     const _n = try vm.returnStack.pop();
     const n = _n.getIntValue();
     if (n > vm.argsBuffer.len) {
@@ -1633,8 +1638,12 @@ pub fn __ap(vm: *VM) anyerror!void {
             }
         } else {
             if(n != m) {
-                f.debugprint("<<error somewhere here"); // todo: reverse-lookup it's name
-                std.debug.print("expected: {d} actual: {d} \n", .{m, n});
+                if (getEnvReverse(vm.env, f)) |name| {
+                    std.debug.print("in {s} ; expected: {d} actual: {d} \n", .{name, m, n});
+                } else {
+                    f.debugprint("<<error somewhere here");
+                    std.debug.print("expected: {d} actual: {d} \n", .{m, n});
+                }
                 return error.ArityMismatch;
             }
             for (0..@intCast(n)) |i| {
@@ -1646,9 +1655,10 @@ pub fn __ap(vm: *VM) anyerror!void {
         vm.protect(args);
         // try self.returnStack.push(self.env);
         // try self.push(self.env);
-        if (!p.isMacro) {
+        const prevEnv = vm.env;
+        // if (!p.isMacro) { // really bad idea
             vm.env = p.env;
-        }
+        // }
         // p.args.debugprint("names, we pushing to env"); !!
         try vm.returnStack.push(p.args); // first names;
         if (varargs) {
@@ -1665,7 +1675,7 @@ pub fn __ap(vm: *VM) anyerror!void {
             if (p.expandMacro) {
                 p.expandMacro = false; // yeah, won't work on recursive macros..
             } else {
-              try vm.pushStackFrame(vm.builtins.__exec, vm.env, 0, .{ .isReturn = true });
+              try vm.pushStackFrame(vm.builtins.__exec, prevEnv, 0, .{ .isReturn = true });
             }
 
             try vm.pushStackFrame(p.body, vm.env, 0, .{});
@@ -1743,6 +1753,25 @@ pub fn getEnvByPos(env: NodePtr, _level: i48, _pos: i48) ?NodePtr {
     return data.cast(.pair).fst;
 }
 
+pub fn getEnvReverse(env: NodePtr, node: NodePtr) ?[]const u8 {
+    var current = env;
+    while (current.getId() != .nil) {
+        var p = current.cast(.pair);
+        const frame = p.fst.cast(.pair);
+        var names = frame.fst;
+        var data = frame.snd.cast(.pair).fst;
+        while (names.getId() != .nil) {
+            if (node.equal(&data.cast(.pair).fst)) {
+                const n = names.cast(.pair).fst.cast(.atom);
+                return n.name;
+            }
+            names = names.cast(.pair).snd;
+            data = data.cast(.pair).snd;
+        }
+        current = p.snd;
+    }
+    return null;
+}
 pub fn getEnv(env: NodePtr, name: []const u8) ?NodePtr {
     var current = env;
     while (current.getId() != .nil) {
@@ -1811,6 +1840,11 @@ pub const VM = struct {
     verboseGC: bool = true,
     builtins: Builtins = .{},
     stats: Stats = .{},
+    // somePrimitive: NodePtr = NodePtr.init(&(Node.Primitive{ .body = __add, .name = "+", .isMacro = false, .dontEvalArgs = false}).base, .{.id = .primitive}),
+        // const func = try self.allocator.create(Node.Primitive);
+        // func.* = .{ .body = f, .name = name, .dontEvalArgs = dontEvalArgs, .isMacro = isMacro };
+        // func.base.next = self.lastNode;
+        // const ptr = NodePtr.init(&func.base, .{ .id = .primitive });
 
     pub const Builtins = struct { // TODO: make builtins static
         __retrieve: NodePtr = _void,
@@ -1875,6 +1909,7 @@ pub const VM = struct {
     pub fn newList(self: *VM) !void {
         try self.returnStack.push(_nil);
     }
+
 
     pub fn newProc(self: *VM, isMacro: bool) !void {
         if (self.numObjects >= self.maxObjects) {
@@ -2541,8 +2576,15 @@ pub fn repl(gpa: std.mem.Allocator, vm: *VM, parser: *Parser) !void {
         // try stdout.flush();
     }
 }
-const initialBuffer = @embedFile("./init.scm");
+// const initialBuffer = @embedFile("./init.scm");
 pub fn main() !void {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+     { // Change current working directory to where the executable is located.
+        var buffer: [1024]u8 = undefined;
+        // std.fs.path.
+        const n = std.process.executableDirPath(threaded.io(), buffer[0..]) catch @panic("can't get executable path");
+        try std.Io.Threaded.chdir(buffer[0..n]);
+    }
     // const k = @sizeOf(NodePtr);
     // const m = @sizeOf(Node);
     // const n = @sizeOf(Node.Pair);
@@ -2556,15 +2598,19 @@ pub fn main() !void {
     defer vm.destroy();
     // vm.disableGC = true;
     var parser = Parser.init(vm, allocator);
-    try parser.parse(initialBuffer);
+    const file = try std.Io.Dir.cwd().openFile(threaded.io(), "scheme/init.scm", .{});
+    var buffer: [128*1024]u8 = undefined;
+    const len = try std.Io.File.readPositionalAll(file, threaded.io(), &buffer, 0);
+    buffer[len] = 0;
+    try parser.parse(buffer[0..len :0]);
 
     try vm.pushExprsToCallstack();
 
     // std.debug.print("{*}", .{vm});
 
     try vm._eval();
-    for (0..vm.returnStack.size) |i| {
-        const item = vm.returnStack.items[i];
+    for (0..vm.returnStack.size) |_| {
+        const item = try vm.returnStack.pop();
         if (item.getId() != .void) {
             item.debugprint("");
         }

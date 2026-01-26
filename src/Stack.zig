@@ -56,6 +56,12 @@ pub fn Stack(comptime T: type) type {
             }
             return self.items[self.size - 1];
         }
+        pub fn setHead(self: *Self, x: *const T) !void {
+            if (self.size == 0) {
+                return error.StackUnderflow;
+            }
+            self.items[self.size - 1] = x;
+        }
         pub fn nth(self: *Self, n:usize) !T {
             if (self.size < n) {
                 return error.StackUnderflow;

@@ -58,6 +58,7 @@
 
 (define (first x) (car x))
 (define (second x) (car (cdr x)))
+(define (third x) (car (cdr (cdr x))))
 (define (head x) (car x))
 (define (tail x) (cdr x))
 (define (rest x) (cdr x))
@@ -159,7 +160,20 @@
 ;;             [(nil? x) '()]
 ;;             [else (list x)]))
 ;;     (list 'quote (iter xs)))
-
+(define (id x) x)
+(define-macro (quasiquote xs)
+    (define (qq-expand x)
+      (cond 
+            [(and (pair? x) (equal? 'unquote (head x)))  (list (eval (head (tail x))))]
+            [(and (pair? x) (equal? 'unquote-splicing (head x))) (eval (head (tail x)))]
+            [else (list (qq-iter x))]))
+    (define (qq-iter x)
+        (cond 
+            [(and (pair? x) (equal? 'unquote (head x)))  ( eval (head (tail x)))]
+            [(and (pair? x) (equal? 'unquote-splicing (head x))) (error "invalid context within quasiquote")]
+            [(pair? x) (flatten (map qq-expand x))]
+            [else x]))
+    (list 'quote  (qq-iter xs)))
 ;; return f that reconstructs list?
 (define-macro (quasiquote xs)
     (define (qq-expand x)
@@ -177,13 +191,19 @@
 
 ;;     (let ([id val-expr] ...) body ...+)
 ;; (let proc-id ([id init-expr] ...) body ...+)
+;; (define-macro (let bindings . body)
+;;   (if (symbol? bindings)
+;;       `(begin (define ,bindings (lambda ,(map first (head body)) ,@(tail body)))
+;;         (,bindings ,@(map second (head body))))
+;;       `((lambda ,(map first bindings) ,@body)
+;;         ,@(map second bindings)) ))
+;;
+;; ok, so the problem is in bindings.... name... how?
 (define-macro (let bindings . body)
-  (if (symbol? bindings)
-      `(begin (define ,bindings (lambda ,(map first (head body)) ,@(tail body)))
-        (,bindings ,@(map second (head body))))
-      `((lambda ,(map first bindings) ,@body)
-        ,@(map second bindings)) ))
-
+    (append   (list (flatten (list (list  'lambda) (list (map first bindings)) body (list ))))
+            (map second bindings) ))
+      ;; `((lambda ,(map first bindings) ,@body)
+      ;;   ,@(map second bindings)) )
 ;; TODO: let*, letrec
 
 ;; (def-scheme-macro let* (bindings &rest body)
@@ -225,6 +245,76 @@
 ;; ;;  	 	|	 	(name pattern ...)
 ;; ;;  	 	|	 	(? name)
 ;;
+
+;; (displaynl "hello")
+
+;; (define (matches-internal? expr pattern bindings)
+;;   ;; (displaynl pattern)
+;;   (cond 
+;;     ;; [(null? pattern) (list #t bindings)]
+;;     [(and (or (number? pattern) (null? pattern) (string? pattern) (boolean? pattern)) (equal? pattern expr)) 
+;;          (list #t bindings)]
+;;     [(and (pair? pattern) (equal? 'quote (head pattern)) (equal? (head (tail pattern)) expr)) (list #t bindings)]
+;;     [(and (pair? pattern) (equal? 'cons (head pattern)) (pair? expr))
+;;         (let ((res (matches-internal? (head expr) (head (tail pattern)) bindings )))
+;;           (if (head res) (matches-internal? (tail expr) (head (tail (tail pattern))) (head (tail res)) ) (list #f .()) ))]
+;;     [(and (pair? pattern) (equal? '? (head pattern))) 
+;;       (if ((eval (head (tail pattern))) expr) (list #t bindings)   (list #f .()))]
+;;     [(symbol? pattern) (list #t (cons (list pattern expr) bindings))]
+;;     [else (list #f .())]))
+;;
+;; (define (matches? expr _p) ;; right, <--- we can't eval here as it has it's own env. and won't capture free vars
+;;   (let ((pattern (head _p))
+;;         (body-expr (head (tail _p))))
+;;   (let ((res (matches-internal? expr pattern '())))
+;;     (if (head res) (begin (addToEnv (second res)) (list #t (eval body-expr))) (list #f .()) ))))
+;;   
+;; ;;; hmmm, use displaynl luke
+;; (define-macro (match case-expr . patterns) 
+;;     (define (gen-match-rec expr patterns)
+;;       (cond 
+;;         [(null? patterns) `(error "no matching clause")]
+;;         [else `(let ((res (matches? ,expr ,(list 'quote (head patterns))))) 
+;;                  (if (head res) (second res) ,(gen-match-rec expr (tail patterns)))) ]))
+;;         ;; [else (cons (gen-match expr (head patterns)) (gen-match-rec expr (tail patterns)))]))
+;;     (if (null? patterns) (error "patterns are empty")
+;;       (gen-match-rec case-expr patterns)))
+
+
+
+(define (let-test1 x bindings) 
+  (cond 
+    [(zero? x) (cons 1 bindings)]
+    [else (let ((rs (let-test1 (sub1 x) bindings))) rs ) 
+      ]))
+;; this one is workingv
+(define (let-test2 x bindings)
+(begin 
+  (cond [(zero? x ) (cons 1 bindings ) ] 
+        [else ((lambda (rs ) rs ) (let-test2 (sub1 x ) bindings ) ) ] ) ))
+
+
+(define (let-test3)  
+    (let ((x (let ((x 3)) x))) (let ((x x)) x) )) 
+      
+
+(define (let-test4 x bindings) 
+  (if  (zero? x) (cons 1 bindings)
+     (let ((rs (let-test1 (sub1 x) bindings))) rs ) 
+      ))
+
+(define (let-test5 x bindings) 
+  (if  (zero? x) (cons 1 bindings)
+     (let ((rs (cons 0 bindings))) rs ) 
+      ))
+
+(define (let-test6 x bindings) 
+  (if  (zero? x) (cons 1 bindings)
+     (let ((rs  bindings)) rs ) 
+      ))
+(define (let-test7 x brr) 
+     (let ((rs  brr)) rs ) 
+      )
 (define (matches-internal? expr pattern bindings)
   ;; (displaynl pattern)
   (cond 
@@ -233,25 +323,29 @@
          (list #t bindings)]
     [(and (pair? pattern) (equal? 'quote (head pattern)) (equal? (head (tail pattern)) expr)) (list #t bindings)]
     [(and (pair? pattern) (equal? 'cons (head pattern)) (pair? expr))
-        (let ((res (matches-internal? (head expr) (head (tail pattern)) bindings )))
-          (if (head res) (matches-internal? (tail expr) (head (tail (tail pattern))) (head (tail res)) ) (list #f .()) ))]
+        (begin (define rs (matches-internal? (head expr) (head (tail pattern)) bindings ))
+          (if (head rs) (matches-internal? (tail expr) (head (tail (tail pattern))) (head (tail rs)) ) (list #f .()) ))]
+        ;; (let ((rs (matches-internal? (head expr) (head (tail pattern)) bindings )))
+        ;;   (if (head rs) (matches-internal? (tail expr) (head (tail (tail pattern))) (head (tail rs)) ) (list #f .()) ))]
     [(and (pair? pattern) (equal? '? (head pattern))) 
       (if ((eval (head (tail pattern))) expr) (list #t bindings)   (list #f .()))]
     [(symbol? pattern) (list #t (cons (list pattern expr) bindings))]
     [else (list #f .())]))
 
-(define (matches? expr _p) ;;  (pattern body-expr)
+(define (matches? expr _p) ;; right, <--- we can't eval here as it has it's own env. and won't capture free vars
   (let ((pattern (head _p))
         (body-expr (head (tail _p))))
   (let ((res (matches-internal? expr pattern '())))
-    (if (head res) (begin (addToEnv (head (tail res))) (list #t (eval body-expr))) (list #f .()) ))))
+    (if (head res) (list #t (second res) body-expr) (list #f .()) ))))
   
-
+;;; hmmm, use displaynl luke
 (define-macro (match case-expr . patterns) 
+    (define _res (gensym))
     (define (gen-match-rec expr patterns)
       (cond 
         [(null? patterns) `(error "no matching clause")]
-        [else `(let ((res (matches? ,expr ,(list 'quote (head patterns))))) (if (head res) (head (tail res)) ,(gen-match-rec expr (tail patterns)))) ]))
+        [else `(let ((,_res (matches? ,expr ,(list 'quote (head patterns))))) 
+                 (if (head ,_res) (begin (displaynl ,_res) (addToEnv (second ,_res)) (,(third _res))) ,(gen-match-rec expr (tail patterns)))) ]))
         ;; [else (cons (gen-match expr (head patterns)) (gen-match-rec expr (tail patterns)))]))
     (if (null? patterns) (error "patterns are empty")
       (gen-match-rec case-expr patterns)))
@@ -260,10 +354,10 @@
 ;;     ['four  1]
 ;;     ["four" 2]
 ;;     [#t  3]
-;;     [(cons a (cons b '())) (+ a b)]
+;;     [(cons a (cons b '())) (+ 3 b)]
 ;;     [(cons 1 (cons 2 '())) 4]
 ;;     [4      "hello world"])
-;;
+;; ;;
 (define (last-item l)
     (match l
       [(cons lst '()) lst]
@@ -287,13 +381,33 @@
 ;;     (if (head (tail res)) (expand-macro-rec (head (tail (head res)))) (head res))))
 ;; (expand-macro (body mylambda))
 
-;; right, only now we also need to track let/def for args....
-;; what about nested lambdas?
+;; (define (do-lexical-scoping proc)
+;;     (define expanded (expand-macro-rec (body proc)))
+;;     (define args (args proc))
+;;     (define (increments-level? x) 
+;;       (or (equal? x 'define) (equal? x 'let)))
+;;     (define (do-symbol level x)
+;;       (let ((arg-pos (pos x args))
+;;             (env-ref (get-env-ref x)))
+;;         (cond 
+;;           [(not (eq? -1 arg-pos)) (list __retrieveArg level arg-pos)]
+;;           [(not (eq?  0 env-ref)) (list __retrieve env-ref)]
+;;           [else x])
+;;       ))
+;;     (define (iter level x)
+;;         (cond 
+;;             ;; [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
+;;             [(symbol? x) (do-symbol level x)]
+;;             [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
+;;             [(pair? x) (map (lambda (y) (iter level y)) x)]
+;;             [else x]))
+;;     (iter 1 expanded))
+
 (define (do-lexical-scoping proc)
     (define expanded (expand-macro-rec (body proc)))
     (define args (args proc))
     (define (increments-level? x) 
-      (or (equal? x 'define) (equal? x 'let)))
+      (or (equal? x 'define) ))
     (define (do-symbol level x)
       (let ((arg-pos (pos x args))
             (env-ref (get-env-ref x)))
@@ -303,13 +417,19 @@
           [else x])
       ))
     (define (iter level x)
-        (cond 
+        (match x 
             ;; [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
-            [(symbol? x) (do-symbol level x)]
-            [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
-            [(pair? x) (map (lambda (y) (iter level y)) x)]
-            [else x]))
+            [(? symbol?) (do-symbol level x)]
+            ;; [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (iter (+ 1 level) y)) x)]
+            [(? pair?) (map (lambda (y) (iter level y)) x)]
+            [x x]))
     (iter 1 expanded))
+
+
+;; (define (last-item l)
+;;     (match l
+;;       [(cons lst '()) lst]
+;;       [(cons fst rst) (last-item rst)]))
 
 (define (optimize proc) 
   (set-body proc (do-lexical-scoping proc)))
@@ -342,7 +462,6 @@
     (lambda (x) 
       (let ((y 3)) x)))
 
-;;; what to do here?
 ( define test2
     (lambda (x) 
       (let ((x 3)) x)))

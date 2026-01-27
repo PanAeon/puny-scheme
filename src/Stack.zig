@@ -18,6 +18,9 @@ pub fn Stack(comptime T: type) type {
         pub fn deinit(self: Self, allocator: std.mem.Allocator) void {
             allocator.free(self.items);
         }
+        pub fn dupe(self: *Self) !void {
+            try self.push(try self.head());
+        }
         pub fn push(self: *Self, value: T) !void {
             if (self.size >= self.items.len) {
                 return error.StackOverflow;

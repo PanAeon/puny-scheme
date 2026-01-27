@@ -970,8 +970,22 @@ pub fn _lambda(vm: *VM) anyerror!void {
     try vm.appendToList();
     try vm.returnStack.push(args);
     try vm.newProc(false);
-    const proc = try vm.returnStack.head();
-    proc.cast(.procedure).env = vm.env;
+    if (vm.flags.OptimizerAvailable.getBoolValue()) {
+        vm.flags.OptimizerAvailable.* = @"#f";
+        const lam = try vm.returnStack.head();
+        // try vm.returnStack.dupe();
+        // vm.hooks.optimize.debugprint("<optimize>");
+        try vm.pushStackFrame(vm.builtins.__enableOptimizer, vm.env, 0, .{.isReturn = true});
+        try vm.pushStackFrame(vm.builtins.__discard, vm.env, 1, .{.isReturn = true});
+        try vm.pushStackFrame(vm.builtins.__ap, vm.env, 1, .{.isReturn = true});
+        try vm.returnStack.push(vm.hooks.optimize.*);
+        try vm.returnStack.push(lam);
+        // try vm.pushStackFrame(vm.hooks.optimize.*, vm.env, 1, .{});
+        // vm.flags.OptimizerAvailable.* = @"#t";
+        // std.debug.print(".", .{}); // right, we might create lambdas inside optimizer.. so 
+    }
+    // const proc = try vm.returnStack.head();
+    // proc.cast(.procedure).env = vm.env;
 }
 
 pub fn __sub(vm: *VM) anyerror!void {
@@ -1345,6 +1359,34 @@ pub fn _print(vm: *VM) anyerror!void {
     a.print(); // todo: prettyprint..
     try vm.returnStack.push(_void);
 }
+
+
+pub fn __getAllProcs(vm: *VM) anyerror!void {
+    const n = (try vm.returnStack.pop()).getIntValue();
+    try assertArityEq(0, n);
+    try vm.newList();
+    vm.disableGC = true;
+    defer vm.disableGC = false;
+
+
+        var object: ?NodePtr = vm.lastNode;
+        while (object) |obj| {
+            const raw = obj.raw();
+            object = raw.next;
+            const id = obj.getId();
+            switch (id) {
+                .procedure => {
+                    try vm.returnStack.push(obj);
+                    try vm.appendToList();
+                },
+                else => {},
+            }
+        }
+
+    // // var x = vm.ne
+    // try vm.returnStack.push(_void);
+}
+
 pub fn __time(vm: *VM) anyerror!void { // for simplicity nested time not allowed.
     const n = (try vm.returnStack.pop()).getIntValue();
     try assertArityEq(1, n);
@@ -1488,6 +1530,18 @@ pub fn @"equal?"(vm: *VM) anyerror!void {
     try vm.newBool(false);
 }
 
+pub fn __discard(vm: *VM) anyerror!void {
+    var n = (try vm.returnStack.pop()).getIntValue();
+        while (n > 0) {
+            _ = try vm.returnStack.pop();
+            n -= 1;
+        }
+}
+pub fn __enableOptimizer(vm: *VM) anyerror!void {
+    _ = (try vm.returnStack.pop()).getIntValue();
+    // vm.printReturnStack();
+    vm.flags.OptimizerAvailable.* = @"#t";
+}
 pub fn __returnLast(vm: *VM) anyerror!void {
     var n = (try vm.returnStack.pop()).getIntValue();
     if (n == 0) {
@@ -1956,7 +2010,7 @@ pub fn getEnvRef(env: NodePtr, name: []const u8) ?*NodePtr {
 pub const MaxStack: usize = 1024;
 pub const MaxReturnStack: usize = 1024;
 pub const MaxProtectStack: usize = 1024;
-pub const InitialGCThreshold: usize = 28192; // 8
+pub const InitialGCThreshold: usize = 44193; // 8
 
 pub const StackFrame = struct {
     expr: NodePtr,
@@ -1983,6 +2037,8 @@ pub const VM = struct {
     verboseGC: bool = true,
     builtins: Builtins = .{},
     stats: Stats = .{},
+    flags: Flags = .{},
+    hooks: Hooks = .{},
     // somePrimitive: NodePtr = NodePtr.init(&(Node.Primitive{ .body = __add, .name = "+", .isMacro = false, .dontEvalArgs = false}).base, .{.id = .primitive}),
         // const func = try self.allocator.create(Node.Primitive);
         // func.* = .{ .body = f, .name = name, .dontEvalArgs = dontEvalArgs, .isMacro = isMacro };
@@ -1997,10 +2053,20 @@ pub const VM = struct {
         __exec: NodePtr = _void,
         __if1: NodePtr = _void,
         __returnLast: NodePtr = _void,
+        __enableOptimizer: NodePtr = _void,
+        __discard: NodePtr = _void,
         __set1: NodePtr = _void,
         __put1: NodePtr = _void,
     };
+    pub const Flags = struct {
+        OptimizerAvailable: *NodePtr = undefined,
+    };
 
+    pub const Hooks = struct {
+        optimize: *NodePtr = undefined,
+    };
+
+    
     pub const Stats = struct {
         numAllocs: u64 = 0,
         numAllocConses: u64 = 0,
@@ -2029,6 +2095,7 @@ pub const VM = struct {
         self.callStack.clear();
         self.disableGC = false;
         self.env = _nil;
+        self.topLevelEnv = _nil;
         self.gc();
         self.returnStack.deinit(self.allocator);
         self.callStack.deinit(self.allocator);
@@ -2241,6 +2308,8 @@ pub const VM = struct {
             .{ "string->atom", @"string->atom" },
             .{ "string-append", @"string-append" },
             .{ "__returnLast", __returnLast },
+            .{ "__discard", __discard },
+            .{ "__enableOptimizer", __enableOptimizer },
             .{ "__retrieve", __retrieve },
             .{ "__retrieveArg", __retrieveArg },
             .{ "__ap", __ap },
@@ -2293,6 +2362,7 @@ pub const VM = struct {
             .{ "addToEnv", __addToEnv },
             .{ "callerEnv", __callerEnv },
             .{ "__put1", __put1 },
+            .{ "getAllProcs", __getAllProcs },
         };
         const dontEval = [_]struct { []const u8, *const fn (*VM) anyerror!void }{
             .{ "if", __if },
@@ -2311,6 +2381,12 @@ pub const VM = struct {
             .{ "macrofoobar", __macrofoobar },
             .{ "define", __define_macro},
         };
+        const flags = [_]struct { []const u8, bool} {
+            .{"OptimizerAvailable", false},
+        };
+        const hooks = [_]struct { []const u8} {
+            .{"hook-optimize"},
+        };
         try self.newList();
         for (xs) |x| {
             try self.newAtom(x.@"0");
@@ -2321,6 +2397,14 @@ pub const VM = struct {
             try self.appendToList();
         }
         for (macros) |x| {
+            try self.newAtom(x.@"0");
+            try self.appendToList();
+        }
+        for (flags) |x| {
+            try self.newAtom(x.@"0");
+            try self.appendToList();
+        }
+        for (hooks) |x| {
             try self.newAtom(x.@"0");
             try self.appendToList();
         }
@@ -2339,6 +2423,14 @@ pub const VM = struct {
             try self.newBuiltin(x.@"1", x.@"0", true, true);
             try self.appendToList();
         }
+        for (flags) |x| {
+            try self.newBool(x.@"1");
+            try self.appendToList();
+        }
+        for (hooks) |_| {
+            try self.newBool(false);
+            try self.appendToList();
+        }
         try self.newEnv();
         self.builtins.__ap = self.getBuiltin("__ap");
         self.builtins.__ap0 = self.getBuiltin("__ap0");
@@ -2347,12 +2439,17 @@ pub const VM = struct {
         self.builtins.__exec = self.getBuiltin("__exec");
         self.builtins.__if1 = self.getBuiltin("__if1");
         self.builtins.__returnLast = self.getBuiltin("__returnLast");
+        self.builtins.__discard = self.getBuiltin("__discard");
+        self.builtins.__enableOptimizer = self.getBuiltin("__enableOptimizer");
         self.builtins.__set1 = self.getBuiltin("__set1");
         self.builtins.__put1 = self.getBuiltin("__put1");
+        self.flags.OptimizerAvailable = getEnvRef(self.env, "OptimizerAvailable").?;
+        self.hooks.optimize = getEnvRef(self.env, "hook-optimize").?;
     }
 
     pub fn markAll(self: *VM) void {
         mark(self.env);
+        mark(self.topLevelEnv);
         for (0..self.callStack.size) |i| {
             mark(self.callStack.items[i].env);
             mark(self.callStack.items[i].expr);
@@ -2591,7 +2688,7 @@ pub const VM = struct {
                         } else if (std.mem.eql(u8, "call/cc", pair.fst.cast(.atom).name)) {
                             // TODO: check arity
                             try self.newCurrentCont();
-                            try self.pushStackFrame(self.getBuiltin("ap"), currentFrame.env, 1, .{ .isReturn = true });
+                            try self.pushStackFrame(self.getBuiltin("__ap"), currentFrame.env, 1, .{ .isReturn = true });
                             try self.pushStackFrame(try self.returnStack.pop(), currentFrame.env, 0, .{});
                             try self.pushStackFrame(pair.snd.head(), currentFrame.env, 0, .{});
                             continue :interp;
@@ -2732,7 +2829,7 @@ pub fn repl(gpa: std.mem.Allocator, vm: *VM, parser: *Parser) !void {
             prompt = "==> ";
             continue :repl;
         };
-        try vm.pushExprsToCallstack();
+        try vm.pushExprsToCallstack(); // TODO: reverse them!
         vm.env = vm.topLevelEnv;
         vm._eval() catch |e| {
             try stdout.print("error: {any}\n", .{e});
@@ -2786,6 +2883,7 @@ pub fn main() !void {
     // std.debug.print("{*}", .{vm});
 
     // try vm._eval();
+    try vm.returnStack.reverseInPlace(vm.returnStack.size);
     while (vm.returnStack.size > 0) {
         try vm.pushStackFrame(try vm.returnStack.pop(), vm.topLevelEnv, 0, .{});
         try vm._eval();

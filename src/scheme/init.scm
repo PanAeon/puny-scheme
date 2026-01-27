@@ -376,15 +376,19 @@
 ;;     [(cons 1 (cons 2 '())) 4]
 ;;     [4      "hello world"])
 ;; ;; ;;
-;; (define (last-item l)
-;;     (match l
-;;       [(cons lst '()) lst]
-;;       [(cons fst rst) (last-item rst)]))
+(define (last-item l)
+    (match l
+      [(cons lst '()) lst]
+      [(cons fst rst) (last-item rst)]))
 ;;; --------------------------------------------------
+;; 
+;; FIXME: quasiquote
+
 (define (expand-macro expr)
     (define hasExpanded #f)
     (define (em-iter x)
         (cond 
+            [(and (pair? x) (equal? 'quasiquote (head x))) x]
             [(and (pair? x) (macro? (head x))) (begin (set! hasExpanded #t) (expand (head x) (tail x)))]
             [(pair? x) (map em-iter x)]
             [else x]))
@@ -413,8 +417,12 @@
 
 (define (enumerate xs)
   (define (enum-inner i xs)
-    (if (null? xs) '() 
-      (cons (list (head xs) i) (enum-inner (add1 i) (tail xs)))))
+    (if (null? xs) '()
+      (if (pair? xs)
+          (cons (list (head xs) i) (enum-inner (add1 i) (tail xs)))
+          (list (list xs i))
+      )
+    ))
   (enum-inner 0 xs))
 
 
@@ -431,13 +439,17 @@
 
     (define (do-lambda param-list bs pmap)
       (let ((pmap1 (cons (enumerate param-list) pmap))) 
-          (flatten (list (list  'lambda) (list param-list) (do-iter pmap1 bs) ))))
+          ;; (flatten (list (list  'lambda) (list param-list) (do-iter pmap1 bs) ))))
         ;; (do-iter pmap1 bs)))
-      ;; `(lambda ,param-list ,@(do-iter pmap1 bs))))
+      `(lambda ,param-list ,@(do-iter pmap1 bs))))
 
     (define (do-iter pmap x)
         (cond 
             [(symbol? x) (do-symbol pmap x)]
+            [(and (pair? x) (equal? 'quasiquote (head x))) `(quasiquote ,(second x))]
+            [(and (pair? x) (equal? 'quote (head x))) `(quote ,(second x))]
+            [(and (pair? x) (equal? 'set! (head x))) `(set! ,(second x) ,(do-iter pmap (third x)))]
+            [(and (pair? x) (equal? 'put! (head x))) `(put! ,(second x) ,(do-iter pmap (third x)))]
             [(and (pair? x) (equal? 'lambda (head x))) (do-lambda (second x) (tail (tail x)) pmap)]
             ;; [(and (pair? x) (increments-level? (head x))) (map (lambda (y) (do-iter (+ 1 level) y)) x)]
             [(pair? x) (map (lambda (y) (do-iter pmap y)) x)]
@@ -448,10 +460,17 @@
           (param-map (list (enumerate (args proc)))))
     (do-iter param-map expanded)))
 
+
+(define (foo2 x . xs) 
+    xs)
 (define (foo1 x y) 
-    ((lambda (x) (+ x 1)) (+ y x)))
+    ((lambda (x) (+ x y)) (+ y x)))
 
+(define (testquote)
+  '(+ foo1 b))
 
+(define (testquasi)
+  `(+ ,(foo1 1 2) b))
 
 ;; (define (do-lexical-scoping proc)
 ;;     (define expanded (expand-macro-rec (body proc)))
@@ -507,6 +526,23 @@
 (define (optimize proc) 
   (set-body proc (do-lexical-scoping proc)))
 
+
+(define (foreach f lst)
+  (cond
+    [(empty? lst) empty]
+    [else (begin (f (first lst))
+                (foreach f (rest lst)))]))
+
+(displaynl "reached stage 1. optimizing...")
+
+
+(time (let ((procs (getAllProcs)))
+        (foreach optimize procs)))
+
+(set! OptimizerAvailable #t)
+(set! hook-optimize optimize)
+(displaynl "...done")
+
 (define-macro (foo expr)
   (case (car expr)
     ((+) (set-car! expr '-))
@@ -539,10 +575,10 @@
     (lambda (x) 
       (let ((x 3)) x)))
 
-( define test3
-    (lambda (x) 
-      (let ((x 3)) (+ x z))))
-
+;; ( define test3
+;;     (lambda (x) 
+;;       (let ((x 3)) (+ x z))))
+;;
 ( define test4
     (lambda (x) 
       (let ((x 3)) (+ x 1))
@@ -550,8 +586,8 @@
 
 ;; also nested lambdas...
 
-(define mylambda 
-  (lambda (x) (+ 1 1) (aif (zero? x) (add1 x) (aif (zero? x) 1 3)) ))
+;; (define mylambda 
+;;   (lambda (x) (+ 1 1) (aif (zero? x) (add1 x) (aif (zero? x) 1 3)) ))
 ;; (let ((alist '((a . 10) (b . 20) (c . 30))))
 ;;   (aif (assoc 'a alist)
 ;;        (begin
@@ -603,11 +639,10 @@
 ;;            #f)))))
 ;;; -------------------------------------------
 
-; FIXME:  (rest .nil) can't head on atom
 
 
-(define (call/cc x) (call/cc x))
-(define (call-with-current-continuation x) (call/cc x))
+;; (define (call/cc x) (call/cc x))
+;; (define (call-with-current-continuation x) (call/cc x))
 
 
 (define (my-length lst)
@@ -852,4 +887,5 @@
 ;;; (set! interpret
 ;;;     (lambda (exp)
 ;;;       (exec exp  primitive-environment)))))
+
 
